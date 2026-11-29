@@ -63,7 +63,6 @@ constexpr E cycle_option(const E value, const int delta) {
 
 
 Game::Game(const std::optional<net::NetConfig>& net_config) {
-  physics_ = std::make_unique<Physics>(),
   intro_view_ = std::make_unique<view::IntroView>(
     sdl_sys_.get_renderer(), sdl_sys_.get_sprite_sheet());
   menu_view_ = std::make_unique<view::MenuView>(
@@ -146,18 +145,9 @@ void Game::step() {
   case GameState::Menu:
     menu_state();
     break;
-  case GameState::VolleyGame: {
-    volley_state();
-
-    // Check physics state and play sounds accordingly
-    handle_sound();
-
-    // Check if the view needs slow motion and change the FPS
-    // Slow motion is ignored while paused, so the options menu runs at normal speed.
-    const unsigned int fps = (slow_motion_ && !pause_) ? slow_motion_fps_ : target_fps_;
-    target_frame_duration_ = ns_per_second / fps;
+  case GameState::VolleyGame:
+    volley_state(tick);
     break;
-  }
   case GameState::NetworkWaiting:
     network_waiting_state();
     break;
@@ -256,14 +246,21 @@ TickInput Game::compile_events() {
 }
 
 void Game::apply_tick_input(const TickInput& tick) {
-  tick_input_ = tick;
-  // The game can't be paused during the intro, or while waiting for the other machine
-  if (tick.pause_toggle && state_ != GameState::Intro && state_ != GameState::NetworkWaiting) {
+  // The game can't be paused during the intro, or while waiting for the other machine.
+  // In a volley game, the pause is part of the match (see volley_state).
+  if (tick.pause_toggle && state_ == GameState::Menu) {
     pause_ = !pause_;
   }
   // Pass the player inputs to the controllers
   controller_left_->on_local_input(tick.left);
   controller_right_->on_local_input(tick.right);
+}
+
+bool Game::paused() const {
+  if (state_ == GameState::VolleyGame && match_) {
+    return match_->paused();
+  }
+  return pause_;
 }
 
 void Game::update_network() {
@@ -397,11 +394,7 @@ void Game::start_network_match() {
   wait_stats_ = {.period_start = SDL_GetTicksNS()};
   wait_start_.reset();
 
-  // Both machines must start from exactly the same state: a new simulation with the shared seed
-  reset_volley_game_state();
-  physics_ = std::make_unique<Physics>(setup.seed);
   pause_ = false;
-  slow_motion_ = false;
   // Both players use the keyboard: the inputs come from the session
   controller_left_ = std::make_unique<KeyboardController>(FieldSide::Left);
   controller_right_ = std::make_unique<KeyboardController>(FieldSide::Right);
@@ -412,15 +405,15 @@ void Game::start_network_match() {
   if (setup.points < option_count<PointsOptionSelection>) {
     change_win_score(static_cast<PointsOptionSelection>(setup.points));
   }
-  start_volley_game();
+  // Both machines must start from exactly the same state: a new match with the shared seed
+  start_volley_game(setup.seed);
 }
 
 void Game::end_network_match() {
   session_.reset();
-  reset_volley_game_state();
+  match_.reset();
   sdl_sys_.get_sound()->stop_music();
   pause_ = false;
-  slow_motion_ = false;
   frame_counter_ = 0;
   target_frame_duration_ = ns_per_second / target_fps_;
 
@@ -442,12 +435,12 @@ void Game::network_waiting_state() {
   SDL_RenderClear(sdl_sys_.get_renderer());
 }
 
-void Game::start_volley_game() {
+void Game::start_volley_game(const std::uint32_t seed) {
   state_ = GameState::VolleyGame;
-  frame_counter_ = 0;
+  match_.emplace(seed, win_score_);
   // Initialize controllers
-  controller_left_->on_game_start(PhysicsView(*physics_));
-  controller_right_->on_game_start(PhysicsView(*physics_));
+  controller_left_->on_game_start(match_->physics());
+  controller_right_->on_game_start(match_->physics());
   volley_view_->start();
   // Start the music (if enabled)
   if (music_opt_select_ == OnOffSelection::On) {
@@ -455,8 +448,8 @@ void Game::start_volley_game() {
   }
 }
 
-void Game::handle_player_sound(const FieldSide side) const {
-  switch (physics_->player(side).sound()) {
+void Game::play_player_sound(const PlayerSound sound, const FieldSide side) const {
+  switch (sound) {
   case PlayerSound::Pika:
     sdl_sys_.get_sound()->pika(side);
     break;
@@ -471,12 +464,10 @@ void Game::handle_player_sound(const FieldSide side) const {
   }
 }
 
-void Game::handle_sound() const {
-  // Handle Player sounds
-  handle_player_sound(FieldSide::Left);
-  handle_player_sound(FieldSide::Right);
-  // Handle Ball sound
-  switch (physics_->ball().sound()) {
+void Game::play_sounds(const MatchEvents& events) const {
+  play_player_sound(events.sound_left, FieldSide::Left);
+  play_player_sound(events.sound_right, FieldSide::Right);
+  switch (events.ball_sound) {
   case BallSound::Hit:
     sdl_sys_.get_sound()->ball_hit();
     break;
@@ -486,7 +477,6 @@ void Game::handle_sound() const {
   default:
     break;
   }
-  physics_->reset_sound();
 }
 
 void Game::intro_state() {
@@ -568,14 +558,14 @@ void Game::menu_state() {
     // After fading out completely, change game state to start the game
     if (menu_view_->get_fade_alpha() >= 1.0) {
       // Trigger transition to VolleyGame state
-      start_volley_game();
+      start_volley_game(std::random_device{}());
     }
     break;
   }
 }
 
 void Game::menu_options_state() {
-  if (!pause_ || state_ == GameState::Intro || state_ == GameState::NetworkWaiting) {
+  if (!paused() || state_ == GameState::Intro || state_ == GameState::NetworkWaiting) {
     return;
   }
 
@@ -614,121 +604,30 @@ void Game::menu_options_state() {
   options_view_->render();
 }
 
-void Game::volley_state() {
-  // The physics are updated before rendering, so the screen shows the ball and players of this frame
-  // (the same frame as the input and the sounds). The rest of the update happens after rendering,
-  // so the messages and fades see the same state and frame counter as the physics they're shown with.
-  // While paused (options on the screen), just render.
-  if (!pause_) {
-    update_volley_physics();
-  }
-  volley_view_->render(frame_counter_, PhysicsView(*physics_));
-  if (!pause_) {
-    update_volley_frame();
-  }
-}
+void Game::volley_state(const TickInput& tick) {
+  const MatchEvents events = match_->advance(tick, *controller_left_, *controller_right_);
+  volley_view_->render(match_->frame());
+  play_sounds(events);
 
-void Game::update_volley_physics() {
-  switch (volley_state_) {
-  case VolleyGameState::NewGame:
-  case VolleyGameState::StartRound:
-    // The players and the ball wait for the round to start
-    break;
-  case VolleyGameState::PlayRound:
-    // Update physics and check if the ball is touching the ground
-    if (step_physics()) {
-      // End of the round
-      next_serve_side_ = update_score();
-      volley_view_->set_score(score_left_, score_right_);
-      if (score_left_ >= win_score_ || score_right_ >= win_score_) {
-        // Game ended
-        physics_->end_game(next_serve_side_);
-        frame_counter_ = 0;
-        volley_state_ = VolleyGameState::GameEnd;
-        volley_view_->set_state(volley_state_);
-        // Stop music
-        sdl_sys_.get_sound()->stop_music();
-      }
-      else {
-        // Apply end-of-round effects and start next round
-        frame_counter_ = 0;
-        volley_state_ = VolleyGameState::EndRound;
-        volley_view_->set_state(volley_state_);
-      }
-    }
-    break;
-  case VolleyGameState::EndRound:
-  case VolleyGameState::GameEnd:
-    // Keep updating the physics, without checking the ball touching the ground
-    step_physics();
-    break;
+  if (events.game_over) {
+    sdl_sys_.get_sound()->stop_music();
   }
-}
-
-void Game::update_volley_frame() {
-  // Update frame counter
-  frame_counter_++;
-
-  switch (volley_state_) {
-  case VolleyGameState::NewGame:
-    if (frame_counter_ >= view::VolleyView::new_game_frames) {
-      // The first round of the game also starts here
-      controller_left_->on_round_start(PhysicsView(*physics_));
-      controller_right_->on_round_start(PhysicsView(*physics_));
-      volley_state_ = VolleyGameState::PlayRound;
-      volley_view_->set_state(volley_state_);
+  if (events.finished) {
+    if (session_) {
+      // Both machines reach this tick together
+      end_network_match();
+      return;
     }
-    break;
-  case VolleyGameState::StartRound:
-    if (frame_counter_ >= view::VolleyView::start_round_frames) {
-      // Start the next round
-      // When a new round stars, update the controllers
-      controller_left_->on_round_start(PhysicsView(*physics_));
-      controller_right_->on_round_start(PhysicsView(*physics_));
-      volley_state_ = VolleyGameState::PlayRound;
-      volley_view_->set_state(volley_state_);
-    }
-    break;
-  case VolleyGameState::PlayRound:
-    // The round ends when the ball touches the ground (see update_volley_physics)
-    break;
-  case VolleyGameState::EndRound:
-    // Slow motion for the frame that was just rendered: the point and the next 5 frames
-    slow_motion_ = frame_counter_ <= 6;
-    if (frame_counter_ >= view::VolleyView::end_round_frames) {
-      // Start the next round.
-      // The fade out also covers the frame that was just rendered with black.
-      frame_counter_ = 0;
-      volley_view_->fade_out(1.0);
-      physics_->init_round(next_serve_side_);
-      volley_state_ = VolleyGameState::StartRound;
-      volley_view_->set_state(volley_state_);
-    }
-    break;
-  case VolleyGameState::GameEnd:
-    // Check if a player wants to skip the end frames (power hit key, like enter in the menus)
-    const bool hit_pressed = tick_input_.left.power_hit || tick_input_.right.power_hit;
-    const bool skip = frame_counter_ > view::VolleyView::game_end_skip_frames && hit_pressed;
-    // Or, end the game after the total animation frames
-    if (skip || frame_counter_ > view::VolleyView::game_end_frames) {
-      if (session_) {
-        // Both machines reach this tick together
-        end_network_match();
-        break;
-      }
-      reset_volley_game_state();
-      frame_counter_ = 0;
-      state_ = GameState::Intro;
-      intro_view_->start();
-    }
-    break;
+    match_.reset();
+    frame_counter_ = 0;
+    state_ = GameState::Intro;
+    intro_view_->start();
+    return;
   }
-}
 
-bool Game::step_physics() {
-  const PlayerInput input_left = controller_left_->on_update(PhysicsView(*physics_));
-  const PlayerInput input_right = controller_right_->on_update(PhysicsView(*physics_));
-  return physics_->update(input_left, input_right);
+  // Slow motion after a point. It's ignored while paused, so the options menu runs at normal speed.
+  const unsigned int fps = (match_->slow_motion() && !match_->paused()) ? slow_motion_fps_ : target_fps_;
+  target_frame_duration_ = ns_per_second / fps;
 }
 
 void Game::display_fps() {
@@ -743,15 +642,6 @@ void Game::display_fps() {
   if (enable_fps_) {
     fps_view_->render(current_fps_);
   }
-}
-
-FieldSide Game::update_score() {
-  if (physics_->ball().punch_effect_x() < ground_h_width) {
-    score_right_++;
-    return FieldSide::Right;
-  }
-  score_left_++;
-  return FieldSide::Left;
 }
 
 void Game::change_game_speed(const SpeedOptionSelection speed) {
@@ -782,6 +672,10 @@ void Game::change_win_score(const PointsOptionSelection win_points) {
     win_score_ = 15;
     break;
   }
+  // Also for the game being played (options menu of a local game)
+  if (match_) {
+    match_->set_win_score(win_score_);
+  }
 }
 
 void Game::change_music(const OnOffSelection music) {
@@ -800,14 +694,6 @@ void Game::change_music(const OnOffSelection music) {
     sdl_sys_.get_sound()->stop_music();
     break;
   }
-}
-
-void Game::reset_volley_game_state() {
-  score_left_ = 0;
-  score_right_ = 0;
-  next_serve_side_ = FieldSide::Left;
-  volley_state_ = VolleyGameState::NewGame;
-  physics_->restart();
 }
 
 } // namespace pika

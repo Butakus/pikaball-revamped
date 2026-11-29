@@ -11,21 +11,28 @@ namespace pika {
  * Seedable random number generator.
  *
  * The machine code of the original game uses the "_rand()" function of the Visual Studio 1988 library.
- * This version uses std::mt19937 and takes the numbers directly from its top 15 bits.
- * A given seed produces the same sequence on every platform.
+ * This is the same generator: a linear congruential generator with 32 bits of state,
+ * that returns bits 16 to 30 of the state. A given seed produces the same sequence on every platform.
  */
 class Rng {
 public:
-  explicit Rng(const std::uint32_t seed) : engine_(seed) {}
+  explicit Rng(const std::uint32_t seed) : state_(seed) {}
+
+  /** Two generators are equal if they will produce the same sequence */
+  bool operator==(const Rng&) const = default;
 
   /** Restart the sequence with a new seed */
-  void seed(const std::uint32_t seed) { engine_.seed(seed); }
+  void seed(const std::uint32_t seed) { state_ = seed; }
 
   /** Return a random integer in the range [0, 32767] */
-  std::uint16_t rand_int() { return static_cast<std::uint16_t>(engine_() >> 17); }
+  std::uint16_t rand_int() {
+    // Unsigned arithmetic wraps around modulo 2^32, like the original
+    state_ = state_ * 214013u + 2531011u;
+    return static_cast<std::uint16_t>((state_ >> 16) & 0x7FFFu);
+  }
 
 private:
-  std::mt19937 engine_;
+  std::uint32_t state_;
 };
 
 /**

@@ -10,7 +10,7 @@ ComputerController::ComputerController(const FieldSide &side) :
  right_bound_((is_player_right_ + 1) * ground_h_width)
 {}
 
-void ComputerController::on_round_start([[maybe_unused]] const PhysicsView& physics) {
+void ComputerController::on_round_start([[maybe_unused]] const Physics& physics) {
   // At the start of each round, reset the boldness to a random value
   boldness_ = rand_int() % 5;
 }
@@ -77,21 +77,21 @@ bool ComputerController::decide_input_power_hit(PlayerInput& input) const {
   return false;
 }
 
-PlayerInput ComputerController::on_update(const PhysicsView &physics_view) {
+PlayerInput ComputerController::on_update(const Physics& physics) {
   PlayerInput input {};
 
   // Initialize some values for later
-  ball_ = physics_view.ball;
+  ball_ = physics.ball();
   // Predict the ball position one frame ahead. The original game uses this position.
   ball_.update();
   ball_.calculate_landing_point();
   if (is_player_right_) {
-    player_ = physics_view.player_right;
-    other_player_ = physics_view.player_left;
+    player_ = physics.player(FieldSide::Right);
+    other_player_ = physics.player(FieldSide::Left);
   }
   else {
-    player_ = physics_view.player_left;
-    other_player_ = physics_view.player_right;
+    player_ = physics.player(FieldSide::Left);
+    other_player_ = physics.player(FieldSide::Right);
   }
   const int ball_land_x = ball_.expected_landing_x();
   const int ball_distance_x =

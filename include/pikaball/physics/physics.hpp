@@ -7,28 +7,23 @@
 #include "player.hpp"
 
 #include <cstdint>
-#include <memory>
 #include <random>
 
 namespace pika {
 
+/**
+ * The ball and the players, and the random numbers of the simulation.
+ */
 class Physics {
 public:
-  // Utility typedef
-  using Ptr = std::unique_ptr<Physics>;
-
   /**
    * @param seed Seed for the simulation's random numbers.
    *             Networked games must use the same seed on both machines.
    */
   explicit Physics(std::uint32_t seed = std::random_device{}());
-  ~Physics() = default;
 
-  // Delete copy and move operations
-  Physics(const Physics&) = delete;
-  Physics& operator=(const Physics&) = delete;
-  Physics(Physics&&) = delete;
-  Physics& operator=(Physics&&) = delete;
+  /** Two simulations are equal if the ball, the players and the random number sequence are equal */
+  bool operator==(const Physics&) const = default;
 
   /**
    * Reset ball and players positions for the new round
@@ -76,30 +71,6 @@ private:
    */
   void collision_ball_player(Player& player, const PlayerInput& input);
 
-};
-
-/**
- * A simple interface to the Physics object to be used by the controllers.
- * This prevents the Controller from casting const away
- * from the Physics object and doing nasty stuff
- *
- * The Object holds a const copy to the Ball and Player objects.
- */
-class PhysicsView {
-public:
-  explicit PhysicsView(const Physics& physics) :
-    ball(physics.ball()),
-    player_left(physics.player(FieldSide::Left)),
-    player_right(physics.player(FieldSide::Right))
-  {}
-  ~PhysicsView() = default;
-
-  /** Two views are equal if the ball and both players are equal */
-  bool operator==(const PhysicsView&) const = default;
-
-  const Ball ball;
-  const Player player_left;
-  const Player player_right;
 };
 
 } // namespace pika

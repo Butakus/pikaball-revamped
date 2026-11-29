@@ -22,11 +22,11 @@ PlayerInput random_input(Rng& rng) {
 }
 
 /** Run a seeded game with random inputs, starting a new round after each point. Returns the state of every frame. */
-std::vector<PhysicsView> simulate(const std::uint32_t seed, const int frames) {
+std::vector<Physics> simulate(const std::uint32_t seed, const int frames) {
   Rng input_rng {seed};
   Physics physics {seed};
   physics.init_round(FieldSide::Left);
-  std::vector<PhysicsView> states;
+  std::vector<Physics> states;
   states.reserve(frames);
   for (int frame = 0; frame < frames; ++frame) {
     if (physics.update(random_input(input_rng), random_input(input_rng))) {
@@ -139,6 +139,16 @@ TEST_CASE("Physics: reset_sound clears the ball and player sounds") {
   CHECK(physics.ball().sound() == BallSound::None);
 }
 
+TEST_CASE("Rng: the same sequence as the rand() of the original game") {
+  // First values of the Visual Studio rand() after srand(1)
+  Rng rng {1};
+  for (const std::uint16_t expected : {41, 18467, 6334, 26500, 19169, 15724, 11478, 29358, 26962, 24464}) {
+    CHECK(rng.rand_int() == expected);
+  }
+  // The whole state is 4 bytes, so a snapshot of the simulation stays small
+  static_assert(sizeof(Rng) == 4);
+}
+
 TEST_CASE("Physics: the same seed and inputs give the same game") {
   constexpr int frames = 3000;
   const auto first = simulate(42, frames);
@@ -181,7 +191,7 @@ TEST_CASE("Physics: two games with the same seed stay in sync when the shared RN
     const bool first_point = first.update(left, right);
     const bool second_point = second.update(left, right);
     REQUIRE(first_point == second_point);
-    REQUIRE(PhysicsView(first) == PhysicsView(second));
+    REQUIRE(first == second);
 
     if (first_point) {
       ++points;

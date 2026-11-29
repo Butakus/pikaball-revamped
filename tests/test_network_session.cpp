@@ -240,7 +240,7 @@ struct Machine {
   Rng input_rng;
   Rng speed_rng;
   std::vector<TickInput> applied;
-  std::vector<PhysicsView> states;
+  std::vector<Physics> states;
 
   Machine(const FieldSide side, const std::uint8_t delay, const std::uint32_t seed, const std::uint32_t input_seed) :
     session(side, delay), physics(seed), input_rng(input_seed), speed_rng(input_seed + 1)

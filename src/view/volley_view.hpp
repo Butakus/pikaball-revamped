@@ -6,20 +6,16 @@
 #include "wave.hpp"
 #include "ball_view.hpp"
 #include "player_view.hpp"
-#include "game_state.hpp"
-#include "pikaball/physics/physics.hpp"
+#include "pikaball/match.hpp"
 
 namespace pika::view {
 
+/**
+ * Draws a volley game. It keeps no game state: each frame is drawn from the MatchFrame alone
+ * (only the clouds and waves move on their own), so it can draw any state of the match.
+ */
 class VolleyView final : public View {
 public:
-  // Number of frames for the NewGame state
-  constexpr static unsigned int new_game_frames = 71;
-  constexpr static unsigned int start_round_frames = 30;
-  constexpr static unsigned int end_round_frames = 11;
-  constexpr static unsigned int game_end_frames = 211;
-  constexpr static unsigned int game_end_skip_frames = 70;
-
   ~VolleyView() override = default;
   VolleyView(VolleyView const&) = delete;
   VolleyView(VolleyView &&) = delete;
@@ -34,26 +30,18 @@ public:
   {}
 
 
-  /**
-   * Start the view and reset the game state to start the first round.
-   */
+  /** Start the view for a new game */
   void start() override {
-    black_fade_alpha_ = 1.0f;
     if (!background_texture_) {
       preload_background();
     }
-
-    score_left_ = 0;
-    score_right_ = 0;
-    volley_game_state_ = VolleyGameState::NewGame;
   }
 
   /**
-   * Render the new frame based on the game state and the frame counter.
-   * @param frame_counter The current frame counter (used for animations)
-   * @param physics_view A const view of the Physics' objects
+   * Render a frame of the game.
+   * @param frame The state to draw (see Match::frame())
    */
-  void render(const unsigned int frame_counter, const PhysicsView& physics_view) {
+  void render(const MatchFrame& frame) {
     if (renderer_ == nullptr || sprite_sheet_ == nullptr) {
       return;
     }
@@ -61,38 +49,59 @@ public:
     // Always render the background, clouds and waves
     render_background();
     // Same with the ball and players
-    render_physics(physics_view);
+    render_physics(frame.physics);
     // And same with the scoreboard
-    render_score();
+    render_score(frame.score_left, frame.score_right);
+
+    // The black cover of the fades, below the messages
+    render_black_rect(fade_alpha(frame.state, frame.frame_counter));
 
     // Render the remainder objects based on the state
-    switch (volley_game_state_) {
+    switch (frame.state) {
       case VolleyGameState::NewGame:
-        render_game_start(frame_counter);
+        render_game_start(frame.frame_counter);
       break;
       case VolleyGameState::StartRound:
-        // Apply fade in effect
-        fade_in(1.0f / 16);
         // Display blinking "Ready" message
-        render_ready_msg(frame_counter);
+        render_ready_msg(frame.frame_counter);
       break;
       case VolleyGameState::PlayRound:
-        // If end round -> black_fade_alpha_ = 0;
-      break;
       case VolleyGameState::EndRound:
-        if (frame_counter >= 6) {
-          fade_out(1.0f / 16);
-        }
-        if (frame_counter >= end_round_frames) {
-          // Start the next round
-          black_fade_alpha_ = 1.0f;
-        }
       break;
       case VolleyGameState::GameEnd:
         // Draw the "Game end" message
-        render_game_end(frame_counter);
+        render_game_end(frame.frame_counter);
       break;
     }
+  }
+
+  /**
+   * Opacity of the black cover of the fades for a frame of the game:
+   * fade in at the start of the game and of each round, and fade out at the end of each round.
+   * @param state The state of the frame
+   * @param frame_counter The frame counter of the frame
+   * @return The alpha of the black cover, in [0.0, 1.0]
+   */
+  [[nodiscard]] static float fade_alpha(const VolleyGameState state, const unsigned int frame_counter) {
+    switch (state) {
+    case VolleyGameState::NewGame:
+      // Fade in over the first 17 frames
+      return std::max(0.0f, 1.0f - static_cast<float>(frame_counter + 1) / 17.0f);
+    case VolleyGameState::StartRound:
+      // Fade in over the first 16 frames
+      return std::max(0.0f, 1.0f - static_cast<float>(frame_counter + 1) / 16.0f);
+    case VolleyGameState::EndRound:
+      if (frame_counter + 1 >= Match::end_round_frames) {
+        // The last frame of the round is all black: the next round starts with a fade in
+        return 1.0f;
+      }
+      // Fade out from the 6th frame
+      return frame_counter >= 6 ? std::min(1.0f, static_cast<float>(frame_counter - 5) / 16.0f) : 0.0f;
+    case VolleyGameState::PlayRound:
+    case VolleyGameState::GameEnd:
+      break;
+    }
+    return 0.0f;
   }
 
   /**
@@ -206,30 +215,7 @@ public:
     SDL_SetRenderTarget(renderer_, nullptr);
   }
 
-  /**
-   * Change the volley game state to know what to render
-   * @param state The new VolleyGame state
-   */
-  void set_state(const VolleyGameState state) {
-    volley_game_state_ = state;
-  }
-
-  /**
-   * Update the players' score
-   * @param left Score for left player
-   * @param right Score for right player
-   */
-  void set_score(const int left, const int right) {
-    score_left_ = left;
-    score_right_ = right;
-  }
-
 private:
-  VolleyGameState volley_game_state_ {VolleyGameState::NewGame};
-
-  int score_left_ {0};
-  int score_right_ {0};
-
   // View objects
   SDL_Texture_ptr background_texture_ {nullptr, SDL_DestroyTexture};
   Wave wave_;
@@ -289,25 +275,25 @@ private:
   }
 
   /** Render the ball and players */
-  void render_physics(const PhysicsView& physics_view) const {
+  void render_physics(const Physics& physics) const {
+    const Ball& ball = physics.ball();
+    const Player& player_left = physics.player(FieldSide::Left);
+    const Player& player_right = physics.player(FieldSide::Right);
     // First draw the shadows so they don't get on top of the players
-    ball_view_.draw_shadow(physics_view.ball);
-    player_view_left_.draw_shadow(physics_view.player_left);
-    player_view_right_.draw_shadow(physics_view.player_right);
+    ball_view_.draw_shadow(ball);
+    player_view_left_.draw_shadow(player_left);
+    player_view_right_.draw_shadow(player_right);
     // Render ball and players
-    player_view_left_.draw_player(physics_view.player_left);
-    player_view_right_.draw_player(physics_view.player_right);
-    ball_view_.draw_ball(physics_view.ball);
+    player_view_left_.draw_player(player_left);
+    player_view_right_.draw_player(player_right);
+    ball_view_.draw_ball(ball);
   }
 
   /** Render the game start message in the NewGame state */
-  void render_game_start(const unsigned int frame_counter) {
+  void render_game_start(const unsigned int frame_counter) const {
     if (sprite_sheet_ == nullptr) {
       return;
     }
-
-    // Apply a fade-in the first 17 frames
-    fade_in(1.0f / 17);
 
     // Estimate the message size and position for the current frame_counter
     static constexpr int w = static_cast<int>(sprite::msg_game_start.w);
@@ -371,7 +357,7 @@ private:
   }
 
   /** Render the players score */
-  void render_score() const {
+  void render_score(const int score_left, const int score_right) const {
     if (sprite_sheet_ == nullptr) {
       return;
     }
@@ -403,18 +389,18 @@ private:
     };
 
     // Draw left score
-    const int units_left = score_left_ % 10;
+    const int units_left = score_left % 10;
     SDL_RenderTexture(renderer_, sprite_sheet_, &sprite::numbers[units_left], &dst_left_units);
-    if (score_left_ >= 10) {
-      const int tens_left = score_left_ / 10 % 10;
+    if (score_left >= 10) {
+      const int tens_left = score_left / 10 % 10;
       SDL_RenderTexture(renderer_, sprite_sheet_, &sprite::numbers[tens_left], &dst_left_tens);
     }
 
     // Draw right score
-    const int units_right = score_right_ % 10;
+    const int units_right = score_right % 10;
     SDL_RenderTexture(renderer_, sprite_sheet_, &sprite::numbers[units_right], &dst_right_units);
-    if (score_right_ >= 10) {
-      const int tens_right = score_right_ / 10 % 10;
+    if (score_right >= 10) {
+      const int tens_right = score_right / 10 % 10;
       SDL_RenderTexture(renderer_, sprite_sheet_, &sprite::numbers[tens_right], &dst_right_tens);
     }
   }

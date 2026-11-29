@@ -61,15 +61,6 @@ enum class OnOffSelection {
 };
 template <> inline constexpr int option_count<OnOffSelection> = 2;
 
-/** VolleyGame sub-states */
-enum class VolleyGameState {
-  NewGame,
-  StartRound,
-  PlayRound,
-  EndRound,
-  GameEnd
-};
-
 } // namespace pika
 
 #endif // PIKA_GAME_STATE_HPP

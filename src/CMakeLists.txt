@@ -10,6 +10,10 @@ set(COMPUTER_CONTROLLER_LIB_NAME "${PROJECT_NAME}_computer_controller")
 add_subdirectory(controller)
 
 # Build the network library
+# Build the match library
+set(MATCH_LIB_NAME "${PROJECT_NAME}_match")
+add_subdirectory(match)
+
 set(NET_LIB_NAME "${PROJECT_NAME}_net")
 add_subdirectory(net)
 
@@ -42,6 +46,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${CONTROLLER_BASE_LIB_NAME}
     ${KEYBOARD_CONTROLLER_LIB_NAME}
     ${COMPUTER_CONTROLLER_LIB_NAME}
+    ${MATCH_LIB_NAME}
     ${NET_LIB_NAME}
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE pika_warnings)

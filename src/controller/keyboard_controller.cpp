@@ -9,7 +9,7 @@ void KeyboardController::on_local_input(const PlayerInput &input) {
   input_ = input;
 }
 
-PlayerInput KeyboardController::on_update(const PhysicsView &) {
+PlayerInput KeyboardController::on_update(const Physics&) {
   return input_;
 }
 

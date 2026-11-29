@@ -15,9 +15,9 @@
 #include "sdl_system.hpp"
 
 #include <pikaball/controller/player_controller.hpp>
+#include <pikaball/match.hpp>
 #include <pikaball/net/connection.hpp>
 #include <pikaball/net/network_session.hpp>
-#include <pikaball/physics/physics.hpp>
 
 namespace pika {
 
@@ -57,8 +57,8 @@ public:
 private:
   SDLSystem sdl_sys_;
 
-  // Main (and only) physics object to update the state of ball and players
-  Physics::Ptr physics_ {nullptr};
+  // The volley game being played (physics, score, rounds, pause). Empty outside the VolleyGame state.
+  std::optional<Match> match_;
 
   // Views
   std::unique_ptr<view::IntroView> intro_view_ {nullptr};
@@ -79,6 +79,7 @@ private:
   float current_fps_ {0.0};
 
   // Game state
+  // Pause of the menu screen. In the VolleyGame state, the match holds the pause (see paused()).
   bool pause_ {false};
   bool enable_fps_ {false};  // Flag to display FPS
   unsigned int frame_counter_ {0};
@@ -90,16 +91,8 @@ private:
   SpeedOptionSelection speed_opt_select_ {SpeedOptionSelection::Medium};
   PointsOptionSelection points_opt_select_ {PointsOptionSelection::Fifteen};
   OnOffSelection music_opt_select_ {OnOffSelection::On};
-
-  // VolleyGame state data
-  VolleyGameState volley_state_ {VolleyGameState::NewGame};
-  int score_left_ {0};
-  int score_right_ {0};
-  int win_score_ = 15;
-
-  FieldSide next_serve_side_ {FieldSide::Left};
-  // Slow Motion state. The Game object must manually check this to adjust the FPS
-  bool slow_motion_ {false};
+  // Points to win, from the points option
+  int win_score_ {15};
 
   // A mutex to block the event handler while compiling / processing events
   std::mutex events_mutex_;
@@ -108,8 +101,6 @@ private:
   // Inputs
   // Local menu navigation (not synchronized in network games)
   MenuInput menu_input_ {};
-  // Input for the game simulation in the current frame
-  TickInput tick_input_ {};
   // Player controllers
   std::unique_ptr<PlayerController> controller_left_ {nullptr};
   std::unique_ptr<PlayerController> controller_right_ {nullptr};
@@ -149,10 +140,13 @@ private:
   TickInput compile_events();
 
   /**
-   * Apply the simulation input of this frame: pause toggle and player inputs.
+   * Apply the simulation input of this frame: pause toggle (menu only), and player inputs.
    * @param tick The input for this frame
    */
   void apply_tick_input(const TickInput& tick);
+
+  /** @return True if the game is paused (the options menu is on the screen) */
+  [[nodiscard]] bool paused() const;
 
   /**
    * Send and receive network messages, log the connection changes,
@@ -182,46 +176,29 @@ private:
   /** Render the screen shown while waiting for the other machine */
   void network_waiting_state();
 
-  /** Switch to the VolleyGame state and start the game (from the menu, or a network match) */
-  void start_volley_game();
+  /**
+   * Switch to the VolleyGame state and start a new game (from the menu, or a network match)
+   * @param seed Seed of the game's random numbers (the same on both machines of a network match)
+   */
+  void start_volley_game(std::uint32_t seed);
 
-  /** Handle player and ball sounds */
-  void handle_sound() const;
-  void handle_player_sound(FieldSide side) const;
-
-  /** Cleans up all the variables after ending a volley game */
-  void reset_volley_game_state();
+  /** Play the player and ball sounds of a tick */
+  void play_sounds(const MatchEvents& events) const;
+  void play_player_sound(PlayerSound sound, FieldSide side) const;
   /** Control the game's logic for the Intro state */
   void intro_state();
   /** Control the game's logic for the main Menu state */
   void menu_state();
   /** Control the game's logic for the Options Menu state */
   void menu_options_state();
-  /** Control the game's logic for the VolleyGame state */
-  void volley_state();
   /**
-   * First part of a VolleyGame update, before rendering: advance the physics,
-   * and handle the ball touching the ground (score, end of the round or the game).
+   * Control the game's logic for the VolleyGame state:
+   * run a tick of the match, draw it, and play its sounds
+   * @param tick The input of this tick
    */
-  void update_volley_physics();
-  /**
-   * Second part of a VolleyGame update, after rendering: advance the frame counter,
-   * and handle the transitions that depend on it (start of the game and the rounds, fades, end of the game).
-   */
-  void update_volley_frame();
-  /**
-   * Query both controllers and advance the physics one step.
-   * @return true if the ball touched the ground (same as Physics::update)
-   */
-  bool step_physics();
+  void volley_state(const TickInput& tick);
   /** Display the FPS */
   void display_fps();
-
-  /** Update the score based on the position of the ball punch effect.
-   *
-   * @return The side that won the point
-   */
-  FieldSide update_score();
 
   void change_game_speed(SpeedOptionSelection speed);
   void change_win_score(PointsOptionSelection win_points);

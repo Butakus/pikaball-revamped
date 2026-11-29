@@ -24,24 +24,24 @@ public:
   /**
    * Main controller function.
    * This function will be called by the game at each frame when the world is updated.
-   * @param physics The current state of the game physics (Ball and players)
+   * @param physics The current state of the game physics (read the ball and players with its getters)
    * @return The player input for the player that is being controlled.
    */
-  [[nodiscard]] virtual PlayerInput on_update(const PhysicsView& physics) = 0;
+  [[nodiscard]] virtual PlayerInput on_update(const Physics& physics) = 0;
 
   /**
    * This function will be called when a new game start.
    * It can be overridden if the controller wants to do any setup before the game starts.
    * @param physics The current state of the game physics (Ball and players).
    */
-  virtual void on_game_start([[maybe_unused]] const PhysicsView& physics) {}
+  virtual void on_game_start([[maybe_unused]] const Physics& physics) {}
 
   /**
    * This function will be called when a new round start.
    * It can be overridden if the controller wants to do any setup before the round starts.
    * @param physics The current state of the game physics (Ball and players).
    */
-  virtual void on_round_start([[maybe_unused]] const PhysicsView& physics) {}
+  virtual void on_round_start([[maybe_unused]] const Physics& physics) {}
 
   /**
    * This function will be called at each frame
