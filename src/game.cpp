@@ -107,6 +107,10 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
       connection_ = net::Connection::join(net_config->address, net_config->port);
       SDL_Log("Joining the network game at %s:%u", net_config->address.c_str(), net_config->port);
     }
+    max_prediction_ = net_config->max_prediction;
+    if (max_prediction_ > 0) {
+      SDL_Log("Rollback: up to %u ticks predicted", max_prediction_);
+    }
     // Skip the intro and menu, and wait for the other machine
     state_ = GameState::NetworkWaiting;
   }
@@ -123,17 +127,13 @@ void Game::step() {
   update_network();
 
   // Compile and process events
-  TickInput tick = compile_events();
+  const TickInput tick = compile_events();
   // In a network match, the simulation input comes from both machines
   waiting_for_peer_ = false;
-  if (session_) {
-    const auto network_tick = exchange_network_input(tick);
-    if (!network_tick) {
-      // The other machine's input for this tick hasn't arrived yet: don't simulate or draw, retry at once
-      waiting_for_peer_ = true;
-      return;
-    }
-    tick = *network_tick;
+  if (network_match_ && !exchange_network_input(tick)) {
+    // The other machine's input for this tick hasn't arrived yet: don't simulate or draw, retry at once
+    waiting_for_peer_ = true;
+    return;
   }
   // Then apply the simulation input of this frame
   apply_tick_input(tick);
@@ -257,10 +257,14 @@ void Game::apply_tick_input(const TickInput& tick) {
 }
 
 bool Game::paused() const {
-  if (state_ == GameState::VolleyGame && match_) {
-    return match_->paused();
+  if (state_ == GameState::VolleyGame) {
+    return current_match().paused();
   }
   return pause_;
+}
+
+const Match& Game::current_match() const {
+  return network_match_ ? network_match_->match() : *match_;
 }
 
 void Game::update_network() {
@@ -285,13 +289,13 @@ void Game::update_network() {
     }
     case net::ConnectionState::Waiting:
       SDL_Log("The guest left. Waiting for a new guest on UDP port %u", connection_->local_port());
-      if (session_) {
+      if (network_match_) {
         end_network_match();
       }
       break;
     case net::ConnectionState::Disconnected:
       SDL_Log("The host left or stopped answering");
-      if (session_) {
+      if (network_match_) {
         end_network_match();
       }
       break;
@@ -304,14 +308,14 @@ void Game::update_network() {
   // The connection may have been closed above (the guest leaves when the match ends)
   if (connection_) {
     for (const auto& message : connection_->take_input_messages()) {
-      if (session_) {
-        session_->receive_message(message);
+      if (network_match_) {
+        network_match_->receive_message(message);
       }
     }
   }
 }
 
-std::optional<TickInput> Game::exchange_network_input(const TickInput& keyboard) {
+bool Game::exchange_network_input(const TickInput& keyboard) {
   // Either key set controls this machine's player
   const SideInput local {
     .player = {
@@ -322,9 +326,9 @@ std::optional<TickInput> Game::exchange_network_input(const TickInput& keyboard)
     .pause_toggle = keyboard.pause_toggle,
   };
 
-  bool send_now = session_->add_local_input(local);
+  bool send_now = network_match_->add_local_input(local);
 
-  // Wait for the other machine's input of this tick, but only for a short time.
+  // Wait for the other machine's input of this tick (if it can't be predicted), but only for a short time.
   // A short wait is part of the step, so main counts it in the frame time: the next frame starts on time.
   // After a longer wait, the step gives up and main retries at once (to avoid freezing the window).
   // The step that finally runs the tick starts the frame schedule again, a bit later:
@@ -334,32 +338,27 @@ std::optional<TickInput> Game::exchange_network_input(const TickInput& keyboard)
     const std::uint64_t now = SDL_GetTicksNS();
     // Send a message for each new local input, and re-send now and then while waiting (in case it was lost)
     if (send_now || now - last_input_sent_ >= network_resend_interval_) {
-      connection_->send(session_->make_message());
+      connection_->send(network_match_->make_message());
       last_input_sent_ = now;
       send_now = false;
     }
-    if (session_->ready()) {
-      break;
+    if (network_match_->ready()) {
+      return true;
     }
     if (!wait_start_) {
       wait_start_ = now;
     }
     const std::uint64_t waited = now - step_start;
     if (waited >= max_peer_wait_in_step_) {
-      return std::nullopt;
+      return false;
     }
     // Wake up as soon as a datagram arrives
     connection_->wait_for_datagram(std::chrono::nanoseconds(max_peer_wait_in_step_ - waited));
     update_network();
-    if (!session_) {
-      return std::nullopt;  // The match ended while waiting (the other machine left)
+    if (!network_match_) {
+      return false;  // The match ended while waiting (the other machine left)
     }
   }
-
-  const TickInput tick = session_->current_input();
-  session_->advance();
-  record_network_tick(SDL_GetTicksNS());
-  return tick;
 }
 
 void Game::record_network_tick(const std::uint64_t now) {
@@ -375,6 +374,7 @@ void Game::record_network_tick(const std::uint64_t now) {
     wait_start_.reset();
   }
   ++stats.ticks;
+  stats.max_predicted = std::max(stats.max_predicted, network_match_->predicted_ticks());
 
   const std::uint64_t elapsed = now - stats.period_start;
   if (elapsed >= ns_per_second) {
@@ -384,20 +384,26 @@ void Game::record_network_tick(const std::uint64_t now) {
       stats.waits, stats.ticks,
       static_cast<double>(stats.total_wait) / ns_per_ms, static_cast<double>(stats.max_wait) / ns_per_ms,
       stats.long_waits);
-    stats = {.period_start = now};
+    if (max_prediction_ > 0) {
+      SDL_Log("Rollback: %llu rollbacks, %llu ticks simulated again, up to %u ticks predicted",
+        static_cast<unsigned long long>(network_match_->rollbacks() - stats.rollbacks_at_start),
+        static_cast<unsigned long long>(network_match_->resimulated_ticks() - stats.resimulated_at_start),
+        stats.max_predicted);
+    }
+    stats = {
+      .period_start = now,
+      .rollbacks_at_start = network_match_->rollbacks(),
+      .resimulated_at_start = network_match_->resimulated_ticks(),
+    };
   }
 }
 
 void Game::start_network_match() {
   const net::MatchSetup& setup = connection_->setup();
-  session_.emplace(connection_->local_side(), setup.input_delay);
   wait_stats_ = {.period_start = SDL_GetTicksNS()};
   wait_start_.reset();
-
   pause_ = false;
-  // Both players use the keyboard: the inputs come from the session
-  controller_left_ = std::make_unique<KeyboardController>(FieldSide::Left);
-  controller_right_ = std::make_unique<KeyboardController>(FieldSide::Right);
+
   // The host's game settings
   if (setup.speed < option_count<SpeedOptionSelection>) {
     change_game_speed(static_cast<SpeedOptionSelection>(setup.speed));
@@ -406,12 +412,12 @@ void Game::start_network_match() {
     change_win_score(static_cast<PointsOptionSelection>(setup.points));
   }
   // Both machines must start from exactly the same state: a new match with the shared seed
-  start_volley_game(setup.seed);
+  network_match_.emplace(connection_->local_side(), setup.input_delay, max_prediction_, setup.seed, win_score_);
+  enter_volley_game();
 }
 
 void Game::end_network_match() {
-  session_.reset();
-  match_.reset();
+  network_match_.reset();
   sdl_sys_.get_sound()->stop_music();
   pause_ = false;
   frame_counter_ = 0;
@@ -436,11 +442,15 @@ void Game::network_waiting_state() {
 }
 
 void Game::start_volley_game(const std::uint32_t seed) {
-  state_ = GameState::VolleyGame;
   match_.emplace(seed, win_score_);
   // Initialize controllers
   controller_left_->on_game_start(match_->physics());
   controller_right_->on_game_start(match_->physics());
+  enter_volley_game();
+}
+
+void Game::enter_volley_game() {
+  state_ = GameState::VolleyGame;
   volley_view_->start();
   // Start the music (if enabled)
   if (music_opt_select_ == OnOffSelection::On) {
@@ -579,12 +589,12 @@ void Game::menu_options_state() {
   if (value_delta != 0) {
     switch (option_menu_select_) {
     case OptionMenuSelection::Speed:
-      if (!session_) {
+      if (!network_match_) {
         change_game_speed(step_option(speed_opt_select_, value_delta));
       }
       break;
     case OptionMenuSelection::Points:
-      if (!session_) {
+      if (!network_match_) {
         change_win_score(step_option(points_opt_select_, value_delta));
       }
       break;
@@ -605,16 +615,24 @@ void Game::menu_options_state() {
 }
 
 void Game::volley_state(const TickInput& tick) {
-  const MatchEvents events = match_->advance(tick, *controller_left_, *controller_right_);
-  volley_view_->render(match_->frame());
+  // A network match runs with the inputs of both machines (and rolls back if needed), a local one with this tick's
+  MatchEvents events;
+  if (network_match_) {
+    events = network_match_->advance();
+    record_network_tick(SDL_GetTicksNS());
+  } else {
+    events = match_->advance(tick, *controller_left_, *controller_right_);
+  }
+  const Match& match = current_match();
+  volley_view_->render(match.frame());
   play_sounds(events);
 
   if (events.game_over) {
     sdl_sys_.get_sound()->stop_music();
   }
   if (events.finished) {
-    if (session_) {
-      // Both machines reach this tick together
+    if (network_match_) {
+      // Both machines close the match after the same (confirmed) tick
       end_network_match();
       return;
     }
@@ -626,7 +644,7 @@ void Game::volley_state(const TickInput& tick) {
   }
 
   // Slow motion after a point. It's ignored while paused, so the options menu runs at normal speed.
-  const unsigned int fps = (match_->slow_motion() && !match_->paused()) ? slow_motion_fps_ : target_fps_;
+  const unsigned int fps = (match.slow_motion() && !match.paused()) ? slow_motion_fps_ : target_fps_;
   target_frame_duration_ = ns_per_second / fps;
 }
 

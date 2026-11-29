@@ -70,10 +70,18 @@ public:
   Match(std::uint32_t seed, int win_score);
 
   /**
+   * Run one tick with the player inputs of the tick (both players on a keyboard, or a network match).
+   * See the other advance().
+   * @param tick The input of this tick (the player inputs, the pause toggle)
+   * @return The sounds and events of the tick
+   */
+  MatchEvents advance(const TickInput& tick);
+
+  /**
    * Run one tick: toggle the pause, update the physics and the round flow.
    * While paused, nothing changes (except the pause itself).
    * @param tick The input of this tick (pause toggle; power hits to skip the game end animation)
-   * @param controller_left Gives the input of the left player
+   * @param controller_left Gives the input of the left player (e.g. a computer player, which reads the physics)
    * @param controller_right Gives the input of the right player
    * @return The sounds and events of the tick
    */

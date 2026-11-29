@@ -2,11 +2,31 @@
 
 namespace pika {
 
+namespace {
+
+/** Gives the player input of the tick, as it is */
+class TickInputController final : public PlayerController {
+public:
+  TickInputController(const FieldSide side, const PlayerInput& input) : PlayerController(side), input_(input) {}
+  [[nodiscard]] PlayerInput on_update(const Physics&) override { return input_; }
+
+private:
+  PlayerInput input_;
+};
+
+} // namespace
+
 Match::Match(const std::uint32_t seed, const int win_score) :
   physics_(seed),
   win_score_(win_score),
   frame_(capture_frame())
 {}
+
+MatchEvents Match::advance(const TickInput& tick) {
+  TickInputController controller_left {FieldSide::Left, tick.left};
+  TickInputController controller_right {FieldSide::Right, tick.right};
+  return advance(tick, controller_left, controller_right);
+}
 
 MatchEvents Match::advance(const TickInput& tick, PlayerController& controller_left,
                            PlayerController& controller_right) {

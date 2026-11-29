@@ -17,7 +17,7 @@
 #include <pikaball/controller/player_controller.hpp>
 #include <pikaball/match.hpp>
 #include <pikaball/net/connection.hpp>
-#include <pikaball/net/network_session.hpp>
+#include <pikaball/net/network_match.hpp>
 
 namespace pika {
 
@@ -57,7 +57,8 @@ public:
 private:
   SDLSystem sdl_sys_;
 
-  // The volley game being played (physics, score, rounds, pause). Empty outside the VolleyGame state.
+  // The volley game being played (physics, score, rounds, pause) in a local game.
+  // Empty outside the VolleyGame state, and in network matches (see network_match_).
   std::optional<Match> match_;
 
   // Views
@@ -107,8 +108,10 @@ private:
 
   // Connection to the other machine in a network game. Empty in a local game.
   std::optional<net::Connection> connection_;
-  // Input exchange of the current network match. Empty outside network matches.
-  std::optional<net::NetworkSession> session_;
+  // The current network match (input exchange, match, rollback). Empty outside network matches.
+  std::optional<net::NetworkMatch> network_match_;
+  // Ticks a network match can run ahead of the other machine's input, with rollback (0: lockstep)
+  std::uint8_t max_prediction_ {0};
   // True if the last step couldn't run because the other machine's input hadn't arrived
   bool waiting_for_peer_ {false};
   // Longest wait for the other machine's input inside one step (2 ms). See exchange_network_input().
@@ -126,6 +129,9 @@ private:
     std::uint64_t total_wait {0};    // Sum of the waits (ns)
     std::uint64_t max_wait {0};      // Longest wait (ns)
     unsigned int long_waits {0};     // Waits longer than a step: the frame schedule restarts
+    std::uint64_t rollbacks_at_start {0};   // Rollbacks of the match at the start of the period
+    std::uint64_t resimulated_at_start {0};  // Ticks simulated again, at the start of the period
+    std::uint32_t max_predicted {0};        // Most ticks run ahead with predicted inputs
   };
   NetworkWaitStats wait_stats_ {};
   // When the wait for the current tick started (ns). Empty if it's not waiting.
@@ -149,19 +155,26 @@ private:
   [[nodiscard]] bool paused() const;
 
   /**
+   * @return The match being played: the local one, or the one of the network match.
+   *         Only in the VolleyGame state.
+   */
+  [[nodiscard]] const Match& current_match() const;
+
+  /**
    * Send and receive network messages, log the connection changes,
    * and start or end the network match when the other machine connects or leaves.
    */
   void update_network();
 
   /**
-   * In a network match, send the local input and get the input of the tick to simulate.
-   * Waits up to max_peer_wait_in_step_ for the other machine's input.
+   * In a network match, schedule and send the local input, until the next tick can run.
+   * Waits up to max_peer_wait_in_step_ for the other machine's input, if it's needed
+   * (always in lockstep; with rollback, only once the prediction window is full).
    * @param keyboard This machine's keyboard input (either key set controls the local player)
-   * @return The input of the next tick, or nothing if the other machine's input hasn't arrived yet
+   * @return True if the next tick can run. False if the other machine's input hasn't arrived yet
    *         (or the match ended while waiting)
    */
-  std::optional<TickInput> exchange_network_input(const TickInput& keyboard);
+  bool exchange_network_input(const TickInput& keyboard);
 
   /**
    * Record that a network tick is simulated now (and how long it waited), and log the statistics every second
@@ -177,10 +190,12 @@ private:
   void network_waiting_state();
 
   /**
-   * Switch to the VolleyGame state and start a new game (from the menu, or a network match)
-   * @param seed Seed of the game's random numbers (the same on both machines of a network match)
+   * Start a new local game (from the menu)
+   * @param seed Seed of the game's random numbers
    */
   void start_volley_game(std::uint32_t seed);
+  /** Switch to the VolleyGame state, once the match is created (local or network) */
+  void enter_volley_game();
 
   /** Play the player and ball sounds of a tick */
   void play_sounds(const MatchEvents& events) const;

@@ -21,6 +21,7 @@ struct NetConfig {
   std::uint16_t port {0};    // Port to listen on (host) or to send to (guest)
   std::uint8_t input_delay {2};
   FieldSide host_side {FieldSide::Left};  // Where the host plays (host only)
+  std::uint8_t max_prediction {0};  // Ticks to run ahead of the other machine's input, with rollback (0: lockstep)
 };
 
 enum class ConnectionState {
