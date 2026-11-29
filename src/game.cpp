@@ -165,6 +165,8 @@ void Game::step() {
 
   // Always enter the menu state. If the game is not paused, it will return immediately.
   menu_options_state();
+  // The menus have seen this frame's keys
+  menu_input_ = {};
 
   // Estimate and display FPS
   display_fps();
@@ -182,10 +184,10 @@ void Game::handle_event(const SDL_Event * event) {
 }
 
 TickInput Game::compile_events() {
-  // Enter / power-hit and pause keys are handled by events to avoid repetitions
+  // Enter / power-hit and pause keys are handled by events to avoid repetitions.
+  // Same applies to menu input. It's only cleared once the menus have used it (at the end of step()),
+  // so the keys pressed during a step that waits for the other machine and gives up are not lost.
   TickInput tick {};
-  // Same applies to menu input
-  menu_input_ = {};
 
   // Process all events in the queue
   {
@@ -249,7 +251,7 @@ TickInput Game::compile_events() {
   tick.right.direction_y =
     get_input_direction_y(key_state[keys::p2_up], key_state[keys::p2_down]);
 
-  menu_input_.enter = menu_input_.enter_left | menu_input_.enter_right;
+  menu_input_.enter = menu_input_.enter_left || menu_input_.enter_right;
   return tick;
 }
 
