@@ -29,7 +29,7 @@ std::string PeerAddress::to_string() const {
 }
 
 struct UdpTransport::Impl {
-  // The socket needs an io_context, but it is never run: all operations are synchronous and non-blocking
+  // Only run by wait_for_data(). The other operations are synchronous and non-blocking.
   asio::io_context io_context;
   udp::socket socket {io_context};
   std::array<std::uint8_t, max_datagram_size> buffer {};
@@ -88,6 +88,23 @@ std::optional<Datagram> UdpTransport::receive() {
       .sender = to_peer_address(sender),
     };
   }
+}
+
+bool UdpTransport::wait_for_data(const std::chrono::nanoseconds timeout) {
+  // Wait asynchronously, and run the io_context for the timeout
+  bool ready {false};
+  impl_->socket.async_wait(udp::socket::wait_read, [&ready](const std::error_code& error) {
+    ready = !error;
+  });
+  impl_->io_context.restart();
+  impl_->io_context.run_for(timeout);
+  if (!ready) {
+    // Timeout: cancel the wait and run its handler (with an error) before `ready` goes out of scope
+    impl_->socket.cancel();
+    impl_->io_context.restart();
+    impl_->io_context.run();
+  }
+  return ready;
 }
 
 std::uint16_t UdpTransport::local_port() const {

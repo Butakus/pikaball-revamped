@@ -1,6 +1,7 @@
 #ifndef PIKA_NET_CONNECTION_HPP
 #define PIKA_NET_CONNECTION_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -61,6 +62,12 @@ public:
    * @param now_ms Current time in milliseconds (any monotonic clock)
    */
   void update(std::uint64_t now_ms);
+
+  /**
+   * Block until a datagram arrives, or until the timeout. Handle it with update().
+   * @return True if a datagram is waiting
+   */
+  bool wait_for_datagram(std::chrono::nanoseconds timeout) { return transport_.wait_for_data(timeout); }
 
   /** Tell the peer that we are leaving (best effort, it may be lost). */
   void send_bye();

@@ -2,6 +2,7 @@
 #include "SDL3/SDL.h"
 
 #include <algorithm>
+#include <chrono>
 #include <random>
 #include <utility>
 
@@ -128,16 +129,11 @@ void Game::step() {
   waiting_for_peer_ = false;
   if (session_) {
     const auto network_tick = exchange_network_input(tick);
-    const std::uint64_t now = SDL_GetTicksNS();
     if (!network_tick) {
-      // The other machine's input for this tick hasn't arrived: don't simulate or draw, retry soon
-      if (!wait_start_) {
-        wait_start_ = now;
-      }
+      // The other machine's input for this tick hasn't arrived yet: don't simulate or draw, retry at once
       waiting_for_peer_ = true;
       return;
     }
-    record_network_tick(now);
     tick = *network_tick;
   }
   // Then apply the simulation input of this frame
@@ -327,19 +323,43 @@ std::optional<TickInput> Game::exchange_network_input(const TickInput& keyboard)
     .pause_toggle = keyboard.pause_toggle,
   };
 
-  // Send a message for each new local input, and re-send now and then while waiting (in case it was lost)
-  const bool new_input = session_->add_local_input(local);
-  const std::uint64_t now = SDL_GetTicksNS();
-  if (new_input || now - last_input_sent_ >= network_resend_interval_) {
-    connection_->send(session_->make_message());
-    last_input_sent_ = now;
+  bool send_now = session_->add_local_input(local);
+
+  // Wait for the other machine's input of this tick, but only for a short time.
+  // A short wait is part of the step, so main counts it in the frame time: the next frame starts on time.
+  // After a longer wait, the step gives up and main retries at once (to avoid freezing the window).
+  // The step that finally runs the tick starts the frame schedule again, a bit later:
+  // that keeps this machine in step with the other one, without running late frames in a burst.
+  const std::uint64_t step_start = SDL_GetTicksNS();
+  while (true) {
+    const std::uint64_t now = SDL_GetTicksNS();
+    // Send a message for each new local input, and re-send now and then while waiting (in case it was lost)
+    if (send_now || now - last_input_sent_ >= network_resend_interval_) {
+      connection_->send(session_->make_message());
+      last_input_sent_ = now;
+      send_now = false;
+    }
+    if (session_->ready()) {
+      break;
+    }
+    if (!wait_start_) {
+      wait_start_ = now;
+    }
+    const std::uint64_t waited = now - step_start;
+    if (waited >= max_peer_wait_in_step_) {
+      return std::nullopt;
+    }
+    // Wake up as soon as a datagram arrives
+    connection_->wait_for_datagram(std::chrono::nanoseconds(max_peer_wait_in_step_ - waited));
+    update_network();
+    if (!session_) {
+      return std::nullopt;  // The match ended while waiting (the other machine left)
+    }
   }
 
-  if (!session_->ready()) {
-    return std::nullopt;
-  }
   const TickInput tick = session_->current_input();
   session_->advance();
+  record_network_tick(SDL_GetTicksNS());
   return tick;
 }
 
@@ -350,6 +370,9 @@ void Game::record_network_tick(const std::uint64_t now) {
     ++stats.waits;
     stats.total_wait += wait;
     stats.max_wait = std::max(stats.max_wait, wait);
+    if (wait > max_peer_wait_in_step_) {
+      ++stats.long_waits;
+    }
     wait_start_.reset();
   }
   ++stats.ticks;
@@ -357,10 +380,11 @@ void Game::record_network_tick(const std::uint64_t now) {
   const std::uint64_t elapsed = now - stats.period_start;
   if (elapsed >= ns_per_second) {
     constexpr double ns_per_ms = 1e6;
-    SDL_Log("Network: %.1f ticks/s, %u of %u ticks waited (total %.1f ms, max %.1f ms)",
+    SDL_Log("Network: %.1f ticks/s, %u of %u ticks waited (total %.2f ms, max %.2f ms), %u long waits",
       stats.ticks * static_cast<double>(ns_per_second) / static_cast<double>(elapsed),
       stats.waits, stats.ticks,
-      static_cast<double>(stats.total_wait) / ns_per_ms, static_cast<double>(stats.max_wait) / ns_per_ms);
+      static_cast<double>(stats.total_wait) / ns_per_ms, static_cast<double>(stats.max_wait) / ns_per_ms,
+      stats.long_waits);
     stats = {.period_start = now};
   }
 }

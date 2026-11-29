@@ -48,11 +48,11 @@ public:
   void handle_event(const SDL_Event * event);
 
   /**
-   * @return The time until the next step, in nanoseconds.
-   *         Very short while waiting for the other machine's input
+   * @return The time from the start of the last step to the start of the next one, in nanoseconds.
+   *         Zero while waiting for the other machine's input.
    */
   [[nodiscard]] std::uint64_t get_frame_duration() const {
-    return waiting_for_peer_ ? network_retry_duration_ : target_frame_duration_;
+    return waiting_for_peer_ ? 0 : target_frame_duration_;
   }
 private:
   SDLSystem sdl_sys_;
@@ -120,8 +120,8 @@ private:
   std::optional<net::NetworkSession> session_;
   // True if the last step couldn't run because the other machine's input hadn't arrived
   bool waiting_for_peer_ {false};
-  // Time between retries while waiting for the other machine's input (0.5 ms)
-  constexpr static std::uint64_t network_retry_duration_ {ns_per_second / 2000};
+  // Longest wait for the other machine's input inside one step (2 ms). See exchange_network_input().
+  constexpr static std::uint64_t max_peer_wait_in_step_ {ns_per_second / 500};
   // While waiting, the Input message is re-sent at this pace (in case the last ones were lost)
   constexpr static std::uint64_t network_resend_interval_ {ns_per_second / 400};
   // Time of the last Input message sent, in nanoseconds
@@ -134,6 +134,7 @@ private:
     unsigned int waits {0};          // Ticks that had to wait for the other machine
     std::uint64_t total_wait {0};    // Sum of the waits (ns)
     std::uint64_t max_wait {0};      // Longest wait (ns)
+    unsigned int long_waits {0};     // Waits longer than a step: the frame schedule restarts
   };
   NetworkWaitStats wait_stats_ {};
   // When the wait for the current tick started (ns). Empty if it's not waiting.
@@ -161,8 +162,10 @@ private:
 
   /**
    * In a network match, send the local input and get the input of the tick to simulate.
+   * Waits up to max_peer_wait_in_step_ for the other machine's input.
    * @param keyboard This machine's keyboard input (either key set controls the local player)
    * @return The input of the next tick, or nothing if the other machine's input hasn't arrived yet
+   *         (or the match ended while waiting)
    */
   std::optional<TickInput> exchange_network_input(const TickInput& keyboard);
 

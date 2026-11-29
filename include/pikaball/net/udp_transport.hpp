@@ -2,6 +2,7 @@
 #define PIKA_NET_UDP_TRANSPORT_HPP
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -30,7 +31,8 @@ struct Datagram {
 
 /**
  * A non-blocking IPv4 UDP socket.
- * It never waits: the game polls it once per frame from the main thread, so no threads are needed.
+ * The game polls it from the main thread, so no threads are needed.
+ * Only wait_for_data() blocks, for a limited time.
  *
  * It sends to a single peer. The guest knows the host's address from the start.
  * The host has no peer until its Connection accepts a guest (set_peer).
@@ -64,6 +66,13 @@ public:
 
   /** @return The next datagram received from any sender, or nothing if none is waiting */
   std::optional<Datagram> receive();
+
+  /**
+   * Block until a datagram can be received (from any sender), or until the timeout.
+   * Returns at once if one is already waiting. Read it with receive().
+   * @return True if a datagram is waiting, false on timeout or error
+   */
+  bool wait_for_data(std::chrono::nanoseconds timeout);
 
   void set_peer(const PeerAddress& peer) { peer_ = peer; }
   void clear_peer() { peer_.reset(); }

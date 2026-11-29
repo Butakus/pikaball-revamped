@@ -83,6 +83,50 @@ bool connected(const Connection& connection) {
 
 } // namespace
 
+TEST_CASE("UdpTransport: wait_for_data blocks until a datagram arrives, or the timeout") {
+  using std::chrono::milliseconds;
+  using std::chrono::steady_clock;
+  UdpTransport receiver = UdpTransport::listen(0);
+  UdpTransport sender = UdpTransport::connect("127.0.0.1", receiver.local_port());
+
+  SUBCASE("nothing arrives: it waits for the timeout") {
+    const auto start = steady_clock::now();
+    CHECK_FALSE(receiver.wait_for_data(milliseconds(20)));
+    CHECK(steady_clock::now() - start >= milliseconds(19));
+    CHECK_FALSE(receiver.receive());
+  }
+
+  SUBCASE("a datagram already waiting: it returns at once") {
+    sender.send(encode_message(MessageType::Hello));
+    std::this_thread::sleep_for(milliseconds(1));
+    const auto start = steady_clock::now();
+    CHECK(receiver.wait_for_data(milliseconds(1000)));
+    CHECK(steady_clock::now() - start < milliseconds(100));
+    CHECK(receiver.receive());
+  }
+
+  SUBCASE("a datagram arrives while waiting: it wakes up before the timeout") {
+    std::thread later([&sender] {
+      std::this_thread::sleep_for(milliseconds(10));
+      sender.send(encode_message(MessageType::Hello));
+    });
+    const auto start = steady_clock::now();
+    const bool ready = receiver.wait_for_data(milliseconds(1000));
+    const auto waited = steady_clock::now() - start;
+    later.join();
+    CHECK(ready);
+    CHECK(waited < milliseconds(500));
+    const auto datagram = receiver.receive();
+    REQUIRE(datagram);
+    CHECK(decode_type(datagram->data) == MessageType::Hello);
+  }
+
+  // It can be used again after a timeout (the cancelled wait doesn't linger)
+  CHECK_FALSE(receiver.wait_for_data(milliseconds(1)));
+  sender.send(encode_message(MessageType::Bye));
+  CHECK(receiver.wait_for_data(milliseconds(1000)));
+}
+
 TEST_CASE("Connection: handshake over loopback UDP") {
   const MatchSetup setup {.seed = 12345, .input_delay = 2, .speed = 1, .points = 2, .host_side = FieldSide::Right};
   Connection host = Connection::host(0, setup);  // Any free port
