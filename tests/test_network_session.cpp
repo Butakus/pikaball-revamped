@@ -313,3 +313,248 @@ TEST_CASE("NetworkSession: two machines stay in sync over a bad network") {
   // The inputs really came from both machines
   CHECK(power_hits > 500);
 }
+
+TEST_CASE("NetworkSession: with prediction, ticks run ahead of the remote input, up to max_prediction") {
+  constexpr std::uint8_t max_prediction = 3;
+  NetworkSession session(FieldSide::Left, 0, max_prediction);
+  for (std::uint32_t tick = 0; tick < max_prediction; ++tick) {
+    session.add_local_input(hit());
+    REQUIRE(session.ready());
+    // Nothing received yet: the remote player is predicted idle
+    const TickInput input = session.current_input();
+    CHECK(input.left == input::power_hit());
+    CHECK(input.right == input::idle());
+    session.advance();
+  }
+  session.add_local_input({});
+  CHECK_FALSE(session.ready());
+  CHECK(session.current_tick() == max_prediction);
+  CHECK(session.predicted_ticks() == max_prediction);
+  CHECK(session.confirmed_ticks() == 0);
+  CHECK_FALSE(session.take_misprediction());
+}
+
+TEST_CASE("NetworkSession: the prediction keeps the last directions, without presses") {
+  NetworkSession host(FieldSide::Left, 0, 4);
+  NetworkSession guest(FieldSide::Right, 0);
+  const SideInput guest_input {.player = input::power_hit(DirX::Left, DirY::Up), .pause_toggle = true};
+  guest.add_local_input(guest_input);
+  REQUIRE(host.receive_message(guest.make_message()));
+
+  host.add_local_input({});
+  REQUIRE(host.ready());
+  // Tick 0: the real input
+  TickInput input = host.current_input();
+  CHECK(input.right == guest_input.player);
+  CHECK(input.pause_toggle);
+  host.advance();
+  // Tick 1: predicted, same directions without the presses
+  host.add_local_input({});
+  REQUIRE(host.ready());
+  input = host.current_input();
+  CHECK(input.right == PlayerInput {.direction_x = DirX::Left, .direction_y = DirY::Up, .power_hit = false});
+  CHECK_FALSE(input.pause_toggle);
+  CHECK(host.confirmed_ticks() == 1);
+}
+
+namespace {
+
+/** A host that predicts, and a guest (lockstep) whose inputs are chosen by the test */
+struct PredictionSetup {
+  NetworkSession host {FieldSide::Left, 0, 8};
+  NetworkSession guest {FieldSide::Right, 0};
+
+  /** The host runs `count` ticks ahead with idle local inputs (and predictions) */
+  void host_runs(const std::uint32_t count) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+      host.add_local_input({});
+      REQUIRE(host.ready());
+      static_cast<void>(host.current_input());
+      host.advance();
+    }
+  }
+
+  /** The guest schedules these inputs (for its next ticks) and sends them all to the host */
+  void guest_sends(const std::vector<SideInput>& inputs) {
+    for (const SideInput& input : inputs) {
+      guest.add_local_input(input);
+      REQUIRE(host.receive_message(host_ack_message()));
+      guest.advance();
+    }
+    REQUIRE(host.receive_message(guest.make_message()));
+  }
+
+private:
+  /** Let the guest advance in lockstep: it gets the host's inputs */
+  std::vector<std::uint8_t> host_ack_message() {
+    REQUIRE(guest.receive_message(host.make_message()));
+    return guest.make_message();
+  }
+};
+
+const SideInput idle_side {};
+const SideInput move_right {.player = input::move(DirX::Right), .pause_toggle = false};
+
+} // namespace
+
+TEST_CASE("NetworkSession: right predictions need no rollback") {
+  PredictionSetup setup;
+  setup.host_runs(4);
+  REQUIRE(setup.host.predicted_ticks() == 4);
+  // The guest was idle: the predictions were right
+  setup.guest_sends({idle_side, idle_side, idle_side});
+  CHECK_FALSE(setup.host.take_misprediction());
+  CHECK(setup.host.predicted_ticks() == 1);
+  CHECK(setup.host.confirmed_ticks() == 3);
+}
+
+TEST_CASE("NetworkSession: a wrong prediction reports the earliest wrong tick") {
+  PredictionSetup setup;
+  setup.host_runs(5);
+
+  SUBCASE("all the real inputs arrive") {
+    setup.guest_sends({idle_side, move_right, idle_side, hit(), idle_side});
+    CHECK(setup.host.take_misprediction() == 1u);
+    CHECK_FALSE(setup.host.take_misprediction());  // Taken
+    CHECK(setup.host.predicted_ticks() == 0);
+    // Simulating again uses the real inputs
+    CHECK(setup.host.input(1).right == move_right.player);
+    CHECK(setup.host.input(3).right == input::power_hit());
+  }
+
+  SUBCASE("only some arrive: the later ticks are predicted again from the new ones") {
+    setup.guest_sends({idle_side, move_right});
+    REQUIRE(setup.host.take_misprediction() == 1u);
+    CHECK(setup.host.predicted_ticks() == 3);
+    // Simulate ticks 1 to 4 again: ticks 2 to 4 are now predicted to keep moving right
+    CHECK(setup.host.input(1).right == move_right.player);
+    for (std::uint32_t tick = 2; tick < 5; ++tick) {
+      CHECK(setup.host.input(tick).right == move_right.player);
+    }
+    // The guest kept moving right: the new predictions were right
+    setup.guest_sends({move_right, move_right});
+    CHECK_FALSE(setup.host.take_misprediction());
+    // But then it stopped
+    setup.guest_sends({idle_side});
+    CHECK(setup.host.take_misprediction() == 4u);
+  }
+}
+
+namespace {
+
+/**
+ * One machine with rollback: it predicts the remote input, keeps a snapshot after each tick,
+ * and simulates again from the earliest wrong prediction
+ */
+struct RollbackMachine {
+  NetworkSession session;
+  Physics start;
+  Physics physics;
+  Rng input_rng;
+  Rng speed_rng;
+  std::uint8_t max_prediction;
+  std::vector<Physics> after;      // Snapshot after each simulated tick
+  std::vector<TickInput> applied;  // Last input used for each tick
+  int rollbacks {0};
+  int resimulated_ticks {0};
+
+  RollbackMachine(const FieldSide side, const std::uint8_t delay, const std::uint8_t max_prediction,
+                  const std::uint32_t seed, const std::uint32_t input_seed) :
+    session(side, delay, max_prediction), start(seed), physics(seed), input_rng(input_seed),
+    speed_rng(input_seed + 1), max_prediction(max_prediction)
+  {
+    start.init_round(FieldSide::Left);
+    physics = start;
+  }
+
+  void simulate(const std::uint32_t tick) {
+    const TickInput input = session.input(tick);
+    if (physics.update(input.left, input.right)) {
+      physics.init_round(physics.ball().x() < ground_h_width ? FieldSide::Right : FieldSide::Left);
+    }
+    after.resize(tick);
+    applied.resize(tick);
+    after.push_back(physics);
+    applied.push_back(input);
+  }
+
+  void frame(const std::uint64_t now, FakeLink& outgoing, const int skip_percent) {
+    if (speed_rng.rand_int() % 100 < skip_percent) {
+      return;
+    }
+    // Roll back to the earliest wrong prediction and simulate again up to now
+    if (const auto wrong = session.take_misprediction()) {
+      ++rollbacks;
+      // A rollback never goes further back than the prediction window
+      REQUIRE(session.current_tick() - *wrong <= max_prediction);
+      physics = (*wrong == 0) ? start : after[*wrong - 1];
+      for (std::uint32_t tick = *wrong; tick < session.current_tick(); ++tick) {
+        simulate(tick);
+        ++resimulated_ticks;
+      }
+    }
+    session.add_local_input(random_side_input(input_rng));
+    if (session.ready()) {
+      simulate(session.current_tick());
+      session.advance();
+    }
+    outgoing.send(now, session.make_message());
+  }
+
+  void receive(const std::uint64_t now, FakeLink& incoming) {
+    for (const auto& datagram : incoming.deliver(now)) {
+      REQUIRE(session.receive_message(datagram));
+    }
+  }
+};
+
+} // namespace
+
+TEST_CASE("NetworkSession: two machines with rollback end in the same game over a bad network") {
+  constexpr std::uint32_t seed = 4242;
+  constexpr std::uint32_t ticks = 3000;
+  std::uint8_t delay {0};
+  SUBCASE("no input delay") { delay = 0; }
+  SUBCASE("input delay 2") { delay = 2; }
+  CAPTURE(delay);
+  constexpr std::uint8_t max_prediction = 8;
+  RollbackMachine host(FieldSide::Left, delay, max_prediction, seed, 1);
+  RollbackMachine guest(FieldSide::Right, delay, max_prediction, seed, 2);
+  FakeLink to_guest(20);
+  FakeLink to_host(21);
+
+  std::uint64_t now = 0;
+  while ((host.session.confirmed_ticks() < ticks || guest.session.confirmed_ticks() < ticks ||
+          host.session.current_tick() < ticks || guest.session.current_tick() < ticks) &&
+         now < 100 * ticks) {
+    host.frame(now, to_guest, 0);
+    guest.frame(now, to_host, 25);
+    ++now;
+    host.receive(now, to_host);
+    guest.receive(now, to_guest);
+  }
+  // Take the last corrections
+  host.frame(now, to_guest, 0);
+  guest.frame(now, to_host, 0);
+  REQUIRE(host.session.current_tick() >= ticks);
+  REQUIRE(guest.session.current_tick() >= ticks);
+
+  // The confirmed ticks are identical on both machines, and equal to a game played with the real inputs
+  Physics reference = host.start;
+  for (std::uint32_t tick = 0; tick < ticks; ++tick) {
+    CAPTURE(tick);
+    const TickInput& input = host.applied[tick];
+    REQUIRE(input.left == guest.applied[tick].left);
+    REQUIRE(input.right == guest.applied[tick].right);
+    REQUIRE(input.pause_toggle == guest.applied[tick].pause_toggle);
+    if (reference.update(input.left, input.right)) {
+      reference.init_round(reference.ball().x() < ground_h_width ? FieldSide::Right : FieldSide::Left);
+    }
+    REQUIRE(host.after[tick] == reference);
+    REQUIRE(guest.after[tick] == reference);
+  }
+  // The predictions were really used, and often wrong (the random inputs change every tick).
+  // The host runs ahead and predicts. The guest misses frames, so it's behind and rarely needs to.
+  CHECK(host.rollbacks > 100);
+  CHECK(host.resimulated_ticks > host.rollbacks);
+}

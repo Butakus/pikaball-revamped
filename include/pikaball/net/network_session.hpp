@@ -2,6 +2,8 @@
 #define PIKA_NET_NETWORK_SESSION_HPP
 
 #include <cstdint>
+#include <deque>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -27,6 +29,13 @@ namespace pika::net {
  * (up to max_inputs_per_message), plus the acknowledgement of the inputs received from it.
  * A lost or reordered datagram is repaired by the next one, without resend timers.
  *
+ * Prediction (for rollback): with max_prediction > 0, a tick can also run before the remote input arrives,
+ * up to max_prediction ticks ahead of the last remote input received. The remote player is predicted to keep
+ * the directions of their last known input, without pressing power hit or pause. The session keeps the
+ * predictions it handed out, and when the real input arrives and differs, it reports the earliest wrong tick
+ * (take_misprediction): the caller must then restore its state before that tick and simulate again.
+ * With max_prediction = 0, it's plain lockstep: a tick only runs with both real inputs.
+ *
  * This class only holds the logic, it doesn't send anything: the caller moves the messages
  * (make_message / receive_message), so it can be tested without sockets.
  *
@@ -38,8 +47,10 @@ public:
    * @param local_side Side of the player of this machine
    * @param input_delay Ticks between reading a local input and applying it.
    *        With 0, each tick waits for the other machine's input of that same tick: only fine on a LAN.
+   * @param max_prediction Ticks that can run ahead of the remote input, with a predicted one.
+   *        0 (lockstep): every tick waits for the real remote input.
    */
-  NetworkSession(FieldSide local_side, std::uint8_t input_delay);
+  NetworkSession(FieldSide local_side, std::uint8_t input_delay, std::uint8_t max_prediction = 0);
 
   /**
    * Schedule the local input for tick current_tick() + input_delay.
@@ -49,17 +60,45 @@ public:
    */
   bool add_local_input(const SideInput& input);
 
-  /** @return True if both inputs for the current tick are known, so it can be simulated */
+  /**
+   * @return True if the current tick can be simulated: the local input is known, and the remote one is known
+   *         or can be predicted (no more than max_prediction ticks ahead of the last one received)
+   */
   [[nodiscard]] bool ready() const;
 
-  /** @return The input for the current tick. Only valid if ready(). */
-  [[nodiscard]] TickInput current_input() const;
+  /** @return The input for the current tick. Only valid if ready(). Same as input(current_tick()). */
+  [[nodiscard]] TickInput current_input() { return input(current_tick_); }
+
+  /**
+   * The input to simulate a tick with: the real inputs, or the local one and a prediction of the remote one.
+   * The prediction is recorded: when the real input arrives, it's compared with it.
+   * Use it for the current tick (if ready()), and to simulate the earlier ticks again after a misprediction.
+   * @param tick A tick up to the current one, from the earliest misprediction (or the current tick) on
+   */
+  [[nodiscard]] TickInput input(std::uint32_t tick);
 
   /** Move to the next tick, after simulating the current one. Only if ready(). */
   void advance();
 
   /** @return The tick to simulate next (0 at the start of the match) */
   [[nodiscard]] std::uint32_t current_tick() const { return current_tick_; }
+
+  /**
+   * @return The number of ticks with both real inputs: ticks before it are final (never simulated again).
+   *         It can be past the current tick (inputs known, but not simulated yet).
+   */
+  [[nodiscard]] std::uint32_t confirmed_ticks() const;
+
+  /** @return The number of simulated ticks that used a predicted remote input, still waiting for the real one */
+  [[nodiscard]] std::uint32_t predicted_ticks() const { return static_cast<std::uint32_t>(predictions_.size()); }
+
+  /**
+   * The earliest simulated tick whose prediction was wrong, since the last call.
+   * The caller must restore its state before that tick, and simulate again from it up to the current tick
+   * (with input()). It's never more than max_prediction ticks before the current one.
+   * @return The tick, or nothing if all the predictions were right
+   */
+  [[nodiscard]] std::optional<std::uint32_t> take_misprediction();
 
   /** @return The Input message to send now: the unacknowledged local inputs and our ack */
   [[nodiscard]] std::vector<std::uint8_t> make_message() const;
@@ -74,6 +113,7 @@ public:
 private:
   FieldSide local_side_;
   std::uint8_t input_delay_;
+  std::uint8_t max_prediction_;
   std::uint32_t current_tick_ {0};
 
   // Inputs of each player, indexed by tick. Always contiguous from tick 0.
@@ -83,6 +123,13 @@ private:
   std::uint32_t remote_received_ {0};
   // Power hit and pause presses that arrived after the input for the tick was scheduled
   SideInput carried_presses_ {};
+  // Remote inputs predicted for the ticks after the last one received (the first is for tick remote_inputs_.size())
+  std::deque<SideInput> predictions_;
+  // Earliest tick whose prediction was wrong, not taken yet
+  std::optional<std::uint32_t> misprediction_;
+
+  /** @return The prediction of the remote input after the last one received */
+  [[nodiscard]] SideInput predict_remote() const;
 };
 
 } // namespace pika::net
