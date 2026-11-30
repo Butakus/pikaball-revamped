@@ -4,6 +4,7 @@
 #include <pikaball/random.hpp>
 
 #include <cstdint>
+#include <vector>
 
 #include "fake_link.hpp"
 
@@ -20,6 +21,7 @@ struct Machine {
   Rng speed_rng;
   int skip_percent;
   bool finished {false};
+  int game_overs {0};
 
   Machine(const FieldSide side, const std::uint8_t delay, const std::uint8_t max_prediction,
           const std::uint32_t input_seed, const int skip_percent) :
@@ -47,7 +49,9 @@ struct Machine {
     if (network_match.current_tick() < last_tick) {
       network_match.add_local_input(random_input());
       if (network_match.ready()) {
-        finished |= network_match.advance().finished;
+        const MatchEvents events = network_match.advance();
+        finished |= events.finished;
+        game_overs += events.game_over ? 1 : 0;
       }
     }
     outgoing.send(now, network_match.make_message());
@@ -109,8 +113,10 @@ TEST_CASE("NetworkMatch: two machines end with the same match over a bad network
   if (guest_prediction == 0) {
     CHECK(guest.network_match.rollbacks() == 0);
   }
-  // The game was played to the end (3 points), and both machines saw it finish
+  // The game was played to the end (3 points), and both machines saw it end once, and finish
   CHECK(host.network_match.match().state() == VolleyGameState::GameEnd);
+  CHECK(host.game_overs == 1);
+  CHECK(guest.game_overs == 1);
   CHECK(host.finished);
   CHECK(guest.finished);
 }
@@ -154,4 +160,142 @@ TEST_CASE("NetworkMatch: a wrong prediction is corrected on the next tick") {
   CHECK(host.rollbacks() == 1);
   CHECK(host.resimulated_ticks() == 2);  // Ticks 1 and 2, then tick 3 runs
   CHECK(host.match().paused());
+}
+
+namespace {
+
+/** Run both machines for some ticks, exchanging every message: no predictions */
+void play_synced(NetworkMatch& host, NetworkMatch& guest, const int ticks) {
+  for (int i = 0; i < ticks; ++i) {
+    host.add_local_input({});
+    guest.add_local_input({});
+    REQUIRE(host.receive_message(guest.make_message()));
+    REQUIRE(guest.receive_message(host.make_message()));
+    REQUIRE(host.ready());
+    REQUIRE(guest.ready());
+    host.advance();
+    guest.advance();
+  }
+}
+
+constexpr SideInput jump {.player = {.direction_x = DirX::None, .direction_y = DirY::Up, .power_hit = false},
+                          .pause_toggle = false};
+constexpr SideInput walk {.player = {.direction_x = DirX::Right, .direction_y = DirY::None, .power_hit = false},
+                          .pause_toggle = false};
+
+} // namespace
+
+TEST_CASE("NetworkMatch: each sound is played once, even when its tick runs again") {
+  NetworkMatch host(FieldSide::Left, 0, 4, 99, 15);
+  NetworkMatch guest(FieldSide::Right, 0, 0, 99, 15);
+  // Past the start of the game: the players can move
+  play_synced(host, guest, static_cast<int>(Match::new_game_frames) + 5);
+  REQUIRE(host.match().state() == VolleyGameState::PlayRound);
+  REQUIRE(host.predicted_ticks() == 0);
+
+  SUBCASE("a sound that appears when a prediction is corrected is played late") {
+    // The host runs 3 ticks ahead, predicting the guest idle: no sound from the guest
+    for (int i = 0; i < 3; ++i) {
+      host.add_local_input({});
+      REQUIRE(host.ready());
+      CHECK(host.advance().sound_right == PlayerSound::None);
+    }
+    // The guest jumps on the first of those ticks
+    REQUIRE(guest.receive_message(host.make_message()));
+    guest.add_local_input(jump);
+    REQUIRE(guest.ready());
+    CHECK(guest.advance().sound_right == PlayerSound::Chu);
+
+    // The host corrects it on its next tick, and plays the jump late, once
+    REQUIRE(host.receive_message(guest.make_message()));
+    host.add_local_input({});
+    REQUIRE(host.ready());
+    CHECK(host.advance().sound_right == PlayerSound::Chu);
+    CHECK(host.rollbacks() == 1);
+    host.add_local_input({});
+    REQUIRE(host.ready());
+    CHECK(host.advance().sound_right == PlayerSound::None);
+  }
+
+  SUBCASE("a sound already played isn't played again") {
+    // The host jumps on the first of 3 ticks ahead, predicting the guest idle
+    host.add_local_input(jump);
+    REQUIRE(host.ready());
+    CHECK(host.advance().sound_left == PlayerSound::Chu);
+    for (int i = 0; i < 2; ++i) {
+      host.add_local_input({});
+      REQUIRE(host.ready());
+      CHECK(host.advance().sound_left == PlayerSound::None);
+    }
+    // The guest walks on that same tick: the host runs it again, with its jump
+    REQUIRE(guest.receive_message(host.make_message()));
+    guest.add_local_input(walk);
+    REQUIRE(guest.ready());
+    guest.advance();
+    REQUIRE(host.receive_message(guest.make_message()));
+    host.add_local_input({});
+    REQUIRE(host.ready());
+    CHECK(host.advance().sound_left == PlayerSound::None);
+    CHECK(host.rollbacks() == 1);
+    CHECK(host.resimulated_ticks() == 3);
+  }
+}
+
+TEST_CASE("NetworkMatch: the game over is reported once its tick is confirmed") {
+  // The host plays random inputs, the guest stays idle (so the host always predicts it right)
+  Rng rng {17};
+  std::vector<SideInput> host_inputs(5000);
+  for (SideInput& input : host_inputs) {
+    input.player = {
+      .direction_x = static_cast<DirX>(rng.rand_int() % 3 - 1),
+      .direction_y = static_cast<DirY>(rng.rand_int() % 3 - 1),
+      .power_hit = rng.rand_int() % 4 == 0,
+    };
+  }
+  // The tick that ends the game (the first point wins)
+  Match reference {99, 1};
+  std::size_t game_over_tick = 0;
+  while (game_over_tick < host_inputs.size() &&
+         !reference.advance({.left = host_inputs[game_over_tick].player, .right = {}, .pause_toggle = false}).game_over) {
+    ++game_over_tick;
+  }
+  REQUIRE(game_over_tick + 4 < host_inputs.size());
+
+  NetworkMatch host(FieldSide::Left, 0, 4, 99, 1);
+  NetworkMatch guest(FieldSide::Right, 0, 0, 99, 1);
+  for (std::size_t tick = 0; tick < game_over_tick; ++tick) {
+    host.add_local_input(host_inputs[tick]);
+    guest.add_local_input({});
+    REQUIRE(host.receive_message(guest.make_message()));
+    REQUIRE(guest.receive_message(host.make_message()));
+    REQUIRE(host.ready());
+    REQUIRE(guest.ready());
+    CHECK_FALSE(host.advance().game_over);
+    CHECK_FALSE(guest.advance().game_over);
+  }
+
+  // The host runs the game over tick and 2 more ahead: the game has ended, but those ticks aren't confirmed
+  for (std::size_t tick = game_over_tick; tick < game_over_tick + 3; ++tick) {
+    host.add_local_input(host_inputs[tick]);
+    REQUIRE(host.ready());
+    CHECK_FALSE(host.advance().game_over);
+  }
+  CHECK(host.match().state() == VolleyGameState::GameEnd);
+
+  // The guest plays in lockstep: its game over tick is confirmed when it runs
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(guest.receive_message(host.make_message()));
+    guest.add_local_input({});
+    REQUIRE(guest.ready());
+    CHECK(guest.advance().game_over == (i == 0));
+  }
+  // The host gets the guest's inputs: the game over is confirmed, and reported once
+  REQUIRE(host.receive_message(guest.make_message()));
+  host.add_local_input(host_inputs[game_over_tick + 3]);
+  REQUIRE(host.ready());
+  CHECK(host.advance().game_over);
+  CHECK(host.rollbacks() == 0);
+  host.add_local_input(host_inputs[game_over_tick + 4]);
+  REQUIRE(host.ready());
+  CHECK_FALSE(host.advance().game_over);
 }

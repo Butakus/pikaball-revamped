@@ -24,6 +24,12 @@ namespace pika::net {
  * It keeps a snapshot (a copy of the Match) and the events of every tick that can still change:
  * the ticks after the last confirmed one (both real inputs known). That's at most max_prediction + 1 ticks.
  *
+ * Effects that can't be undone are only presented once:
+ * - Sounds: each tick's sounds are played when it first runs. When it runs again after a correction,
+ *   only a sound that wasn't played for it yet is played (late, with the current tick).
+ *   A sound that turns out wrong can't be taken back.
+ * - The end of the game and of the match: only reported once their tick is confirmed.
+ *
  * Like the NetworkSession, it doesn't send anything: the caller moves the messages, so it can be tested without sockets.
  */
 class NetworkMatch {
@@ -50,8 +56,10 @@ public:
 
   /**
    * Run the current tick, after simulating the ticks with a wrong prediction again (if any). Only if ready().
-   * @return The events of the tick, to present it (sounds, music). Except `finished`: it's only true once
-   *         the tick that finished the match is confirmed, so both machines close the match after the same tick.
+   * @return The events to present: the sounds of the tick, plus the late sounds of corrected ticks.
+   *         `game_over` is true once, when the tick that ended the game is confirmed (it may be a few ticks ago).
+   *         `finished` is true from when the tick that finished the match is confirmed,
+   *         so both machines close the match after the same tick.
    */
   MatchEvents advance();
 
@@ -77,10 +85,18 @@ public:
   [[nodiscard]] std::uint64_t resimulated_ticks() const { return resimulated_ticks_; }
 
 private:
-  /** A tick that can still change: the match before it, and its events */
+  /** The sounds of a tick, one per channel */
+  struct Sounds {
+    PlayerSound left {PlayerSound::None};
+    PlayerSound right {PlayerSound::None};
+    BallSound ball {BallSound::None};
+  };
+
+  /** A tick that can still change: the match before it, its events, and the sounds already played for it */
   struct TickRecord {
     Match before;
     MatchEvents events;
+    Sounds played;
   };
 
   NetworkSession session_;
@@ -89,6 +105,10 @@ private:
   // The ticks from history_start_ to the current one (excluded)
   std::deque<TickRecord> history_;
   std::uint32_t history_start_ {0};
+  // Sounds of corrected ticks, to play with the next tick
+  Sounds late_sounds_;
+  // A confirmed tick ended the game, not reported yet
+  bool game_over_ {false};
   // A confirmed tick finished the match
   bool finished_ {false};
 
