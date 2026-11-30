@@ -25,6 +25,14 @@ public:
   /** Two simulations are equal if the ball, the players and the random number sequence are equal */
   bool operator==(const Physics&) const = default;
 
+  /** Add all the state to a hash (the same as operator==) */
+  void add_to_hash(StateHash& hash) const {
+    player_left_.add_to_hash(hash);
+    player_right_.add_to_hash(hash);
+    ball_.add_to_hash(hash);
+    rng_.add_to_hash(hash);
+  }
+
   /**
    * Reset ball and players positions for the new round
    * @param field_side The side to serve in this round

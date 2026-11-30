@@ -79,6 +79,9 @@ TEST_CASE("Match: a copy is a snapshot, and replaying the same inputs from it gi
   const auto replayed = run(restored, ticks, snapshot_tick, total);
   CHECK(replayed == after);
   CHECK(restored == match);
+  // The state hash follows the state
+  CHECK(restored.state_hash() == match.state_hash());
+  CHECK(snapshot.state_hash() != match.state_hash());
 
   // The whole game from the start gives the same result too
   Match again {1234, 15};
@@ -119,6 +122,29 @@ TEST_CASE("Match: a different input changes the game") {
   Match other {99, 15};
   run(other, ticks, 0, total);
   CHECK(other != match);
+  CHECK(other.state_hash() != match.state_hash());
+}
+
+TEST_CASE("Match: the state hash changes with every part of the state") {
+  const Match start {1234, 15};
+  // The same game from the start gives the same hash; a different seed (random numbers) a different one
+  CHECK(Match {1234, 15}.state_hash() == start.state_hash());
+  CHECK(Match {1235, 15}.state_hash() != start.state_hash());
+  // The settings
+  CHECK(Match {1234, 14}.state_hash() != start.state_hash());
+  // The pause
+  Match paused = start;
+  paused.advance(TickInput {.pause_toggle = true});
+  CHECK(paused.paused());
+  Match unpaused = start;
+  unpaused.advance(TickInput {});
+  Match paused_twice = start;
+  paused_twice.advance(TickInput {.pause_toggle = true});
+  paused_twice.advance(TickInput {.pause_toggle = true});
+  CHECK(paused.state_hash() != start.state_hash());
+  // Every tick changes something (the frame counter, the physics)
+  CHECK(unpaused.state_hash() != start.state_hash());
+  CHECK(paused_twice.state_hash() != paused.state_hash());
 }
 
 TEST_CASE("Match: the round flow") {

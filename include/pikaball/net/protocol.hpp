@@ -45,9 +45,21 @@ struct MatchSetup {
   bool operator==(const MatchSetup&) const = default;
 };
 
+/** A hash of the sender's match after a number of ticks, to check that both machines have the same match */
+struct StateCheck {
+  // Ticks run (the state after tick `ticks` - 1). All of them confirmed: both real inputs known.
+  std::uint32_t ticks {0};
+  // Match::state_hash() of that state
+  std::uint32_t hash {0};
+
+  bool operator==(const StateCheck&) const = default;
+};
+
 /**
- * Input message: a window of consecutive inputs of the sender's player, plus an ack.
- * Layout after the header: u8 match, u32 received, u32 first_tick, u8 count, count x u16 inputs.
+ * Input message: a window of consecutive inputs of the sender's player, plus an ack, and the sender's last state
+ * check (if any).
+ * Layout after the header: u8 match, u32 received, u32 first_tick, u8 count, count x u16 inputs,
+ * and optionally u32 check ticks, u32 check hash.
  */
 struct InputMessage {
   // Number of the match on this connection (0 for the first one, wrapping around): messages of another match
@@ -59,6 +71,8 @@ struct InputMessage {
   std::uint32_t first_tick {0};
   // Inputs for first_tick, first_tick + 1, ...
   std::vector<SideInput> inputs;
+  // The sender's newest state check (none before its first one)
+  std::optional<StateCheck> check {};
 
   bool operator==(const InputMessage&) const = default;
 };

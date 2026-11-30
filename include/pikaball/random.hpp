@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <random>
 
+#include <pikaball/state_hash.hpp>
+
 namespace pika {
 
 /**
@@ -20,6 +22,9 @@ public:
 
   /** Two generators are equal if they will produce the same sequence */
   bool operator==(const Rng&) const = default;
+
+  /** Add the state to a hash (same as operator==) */
+  void add_to_hash(StateHash& hash) const { hash.add(state_); }
 
   /** Restart the sequence with a new seed */
   void seed(const std::uint32_t seed) { state_ = seed; }

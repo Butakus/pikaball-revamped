@@ -143,6 +143,8 @@ private:
   constexpr static std::uint64_t max_wait_before_predicting_ {ns_per_second / 100};
   // The last step gave up waiting for the other machine (the frame schedule starts again)
   bool gave_up_waiting_ {false};
+  // The matches of the two machines differ, and it was logged (once per match)
+  bool state_mismatch_logged_ {false};
   // While waiting, the Input message is re-sent at this pace (in case the last ones were lost)
   constexpr static std::uint64_t network_resend_interval_ {ns_per_second / 400};
   // Time of the last Input message sent, in nanoseconds
@@ -220,10 +222,13 @@ private:
   void start_network_match(std::uint32_t seed, const MatchSettings& settings);
   /** The other machine is gone: end the network match, and show why */
   void end_network_match();
-  /** This player leaves the network game (options menu): go back to the local game */
+  /** This player leaves the network game (options menu, or Esc while waiting): go back to the local game */
   void leave_network_game();
-  /** Render the screen shown while waiting for the other machine */
-  void network_waiting_state();
+  /**
+   * Render the screen shown while waiting for the other machine (host) or for the host to answer (guest).
+   * Esc (the tick's pause toggle) leaves the network game.
+   */
+  void network_waiting_state(const TickInput& tick);
   /** After a network match: show the result, and start the rematch once both players asked for it */
   void network_rematch_state();
   /** After the other machine left: show why, then go back to the intro */

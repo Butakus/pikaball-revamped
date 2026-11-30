@@ -44,6 +44,11 @@ namespace pika::net {
  * long each tick waited for the remote input before running (record_wait), for the fine sync below a tick.
  * When it's ahead, take_frame_stretch() tells the caller to make its frames a bit longer.
  *
+ * State checks: every check_interval_ticks confirmed ticks, the caller hands a hash of its match
+ * (add_state_check). Each message carries the newest one, and the session compares the other machine's checks
+ * with its own: if they differ, the matches differ (a bug, or builds that don't compute the same), and
+ * state_mismatch() reports it. It only detects it: nothing is repaired.
+ *
  * This class only holds the logic, it doesn't send anything: the caller moves the messages
  * (make_message / receive_message), so it can be tested without sockets.
  *
@@ -135,6 +140,22 @@ public:
   /** @return True once a message of this match has arrived from the other machine (it's playing it too) */
   [[nodiscard]] bool heard_from_peer() const { return heard_from_peer_; }
 
+  // Ticks between state checks
+  constexpr static std::uint32_t check_interval_ticks {16};
+  // Local checks kept to compare with the other machine's (it may be behind)
+  constexpr static std::size_t kept_checks {32};
+
+  /**
+   * Hand the hash of the match after a number of confirmed ticks (a multiple of check_interval_ticks),
+   * to send and to compare with the other machine's. In order: each one after the previous one.
+   */
+  void add_state_check(const StateCheck& check);
+
+  /** @return The first state check where the two machines differ (its ticks), or nothing if none did */
+  [[nodiscard]] std::optional<std::uint32_t> state_mismatch() const { return state_mismatch_; }
+  /** @return The number of state checks compared that matched */
+  [[nodiscard]] std::uint32_t matched_checks() const { return matched_checks_; }
+
   /** @return The Input message to send now: the unacknowledged local inputs and our ack */
   [[nodiscard]] std::vector<std::uint8_t> make_message() const;
 
@@ -190,6 +211,18 @@ private:
 
   /** @return The prediction of the remote input after the last one received */
   [[nodiscard]] SideInput predict_remote() const;
+
+  // Our newest state checks (the oldest first)
+  std::deque<StateCheck> local_checks_;
+  // The other machine's newest check not compared yet (we don't have ours for it yet)
+  std::optional<StateCheck> remote_check_;
+  // Ticks of the newest check compared: older ones of the other machine are ignored (they're resent)
+  std::uint32_t compared_ticks_ {0};
+  std::optional<std::uint32_t> state_mismatch_;
+  std::uint32_t matched_checks_ {0};
+
+  /** Compare the other machine's pending check with ours, if we have it */
+  void compare_checks();
 };
 
 } // namespace pika::net

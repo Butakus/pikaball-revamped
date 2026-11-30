@@ -6,6 +6,7 @@
 #include <pikaball/controller/player_controller.hpp>
 #include <pikaball/input.hpp>
 #include <pikaball/physics/physics.hpp>
+#include <pikaball/state_hash.hpp>
 
 namespace pika {
 
@@ -114,6 +115,18 @@ public:
   }
 
   bool operator==(const Match&) const = default;
+
+  /**
+   * A hash of the state, to check that two machines have the same match (network games).
+   * It covers everything operator== compares, except the frame to draw (a copy of the state, taken mid-tick).
+   */
+  [[nodiscard]] std::uint32_t state_hash() const {
+    StateHash hash;
+    physics_.add_to_hash(hash);
+    hash.add(state_, frame_counter_, score_left_, score_right_, settings_.speed, settings_.win_score,
+             next_serve_side_, paused_);
+    return hash.value();
+  }
 
 private:
   Physics physics_;

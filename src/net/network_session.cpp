@@ -125,7 +125,38 @@ std::vector<std::uint8_t> NetworkSession::make_message() const {
     .received = static_cast<std::uint32_t>(remote_inputs_.size()),
     .first_tick = static_cast<std::uint32_t>(first),
     .inputs = {window_begin, window_begin + static_cast<std::ptrdiff_t>(count)},
+    .check = local_checks_.empty() ? std::nullopt : std::optional {local_checks_.back()},
   });
+}
+
+void NetworkSession::add_state_check(const StateCheck& check) {
+  assert(check.ticks % check_interval_ticks == 0);
+  assert(local_checks_.empty() || check.ticks > local_checks_.back().ticks);
+  local_checks_.push_back(check);
+  if (local_checks_.size() > kept_checks) {
+    local_checks_.pop_front();
+  }
+  compare_checks();
+}
+
+void NetworkSession::compare_checks() {
+  if (!remote_check_) {
+    return;
+  }
+  const auto local = std::ranges::find(local_checks_, remote_check_->ticks, &StateCheck::ticks);
+  if (local == local_checks_.end()) {
+    if (!local_checks_.empty() && remote_check_->ticks < local_checks_.front().ticks) {
+      remote_check_.reset();  // Too old: ours is gone (a newer one of the other machine will come)
+    }
+    return;  // Otherwise ours is still to come
+  }
+  if (local->hash == remote_check_->hash) {
+    ++matched_checks_;
+  } else if (!state_mismatch_) {
+    state_mismatch_ = local->ticks;
+  }
+  compared_ticks_ = remote_check_->ticks;
+  remote_check_.reset();
 }
 
 bool NetworkSession::receive_message(const std::span<const std::uint8_t> datagram) {
@@ -137,6 +168,12 @@ bool NetworkSession::receive_message(const std::span<const std::uint8_t> datagra
     return true;  // Valid, but of another match (a late one of the previous match)
   }
   heard_from_peer_ = true;
+  // Only a newer check than the ones compared or waiting (the same one comes in every message until the next)
+  if (message->check && message->check->ticks > compared_ticks_ &&
+      (!remote_check_ || message->check->ticks > remote_check_->ticks)) {
+    remote_check_ = message->check;
+    compare_checks();
+  }
   // The ack only grows (an old, reordered message can carry a smaller one).
   // It can't be larger than the inputs we have sent.
   remote_received_ = std::clamp<std::uint32_t>(

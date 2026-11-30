@@ -9,6 +9,7 @@ namespace {
 constexpr std::size_t header_size {2};
 constexpr std::size_t welcome_size {header_size + 4 + 4};
 constexpr std::size_t input_header_size {header_size + 1 + 4 + 4 + 1};
+constexpr std::size_t check_size {4 + 4};
 constexpr std::size_t ready_size {header_size + 1 + 4 + 1 + 1};
 
 std::vector<std::uint8_t> make_header(const MessageType type) {
@@ -168,13 +169,17 @@ std::optional<MatchSetup> decode_welcome(const std::span<const std::uint8_t> dat
 
 std::vector<std::uint8_t> encode_input(const InputMessage& message) {
   std::vector<std::uint8_t> out = make_header(MessageType::Input);
-  out.reserve(input_header_size + 2 * message.inputs.size());
+  out.reserve(input_header_size + 2 * message.inputs.size() + check_size);
   out.push_back(message.match);
   write_u32(out, message.received);
   write_u32(out, message.first_tick);
   out.push_back(static_cast<std::uint8_t>(message.inputs.size()));
   for (const SideInput& input : message.inputs) {
     write_u16(out, encode_side_input(input));
+  }
+  if (message.check) {
+    write_u32(out, message.check->ticks);
+    write_u32(out, message.check->hash);
   }
   return out;
 }
@@ -184,7 +189,9 @@ std::optional<InputMessage> decode_input(const std::span<const std::uint8_t> dat
     return std::nullopt;
   }
   const std::size_t count = datagram[input_header_size - 1];
-  if (count > max_inputs_per_message || datagram.size() != input_header_size + 2 * count) {
+  const std::size_t inputs_end = input_header_size + 2 * count;
+  if (count > max_inputs_per_message ||
+      (datagram.size() != inputs_end && datagram.size() != inputs_end + check_size)) {
     return std::nullopt;
   }
   InputMessage message {
@@ -200,6 +207,12 @@ std::optional<InputMessage> decode_input(const std::span<const std::uint8_t> dat
       return std::nullopt;
     }
     message.inputs.push_back(*input);
+  }
+  if (datagram.size() == inputs_end + check_size) {
+    message.check = StateCheck {
+      .ticks = read_u32(datagram, inputs_end),
+      .hash = read_u32(datagram, inputs_end + 4),
+    };
   }
   return message;
 }

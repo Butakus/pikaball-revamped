@@ -5,6 +5,7 @@
 
 #include <pikaball/input.hpp>
 #include <pikaball/random.hpp>
+#include <pikaball/state_hash.hpp>
 #include "physics_common.hpp"
 #include "player.hpp"
 
@@ -20,6 +21,13 @@ class Ball {
 public:
   /** Two balls are equal if all their state is equal */
   bool operator==(const Ball&) const = default;
+
+  /** Add all the state to a hash (the same fields as operator==: keep them in sync) */
+  void add_to_hash(StateHash& hash) const {
+    hash.add(x_, y_, velocity_x_, velocity_y_, rotation_, fine_rotation_, punch_effect_x_, punch_effect_y_,
+             trailing_x_[0], trailing_x_[1], trailing_y_[0], trailing_y_[1], punch_effect_radius_,
+             expected_landing_x_, power_hit_, sound_);
+  }
 
   /**
    * Initialize the ball for a new round (reset state)

@@ -116,6 +116,13 @@ void NetworkMatch::forget_confirmed_ticks() {
     if (history_.front().events.finished) {
       finished_ = true;
     }
+    // The state after this tick is final: check it with the other machine's every few ticks.
+    // It's the snapshot before the next tick, or the match itself if this is the last tick run.
+    const std::uint32_t ticks = history_start_ + 1;
+    if (ticks % NetworkSession::check_interval_ticks == 0) {
+      const Match& after = history_.size() > 1 ? history_[1].before : match_;
+      session_.add_state_check({.ticks = ticks, .hash = after.state_hash()});
+    }
     history_.pop_front();
     ++history_start_;
   }

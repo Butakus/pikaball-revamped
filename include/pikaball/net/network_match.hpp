@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -30,6 +31,9 @@ namespace pika::net {
  *   only a sound that wasn't played for it yet is played (late, with the current tick).
  *   A sound that turns out wrong can't be taken back.
  * - The end of the game and of the match: only reported once their tick is confirmed.
+ *
+ * Every NetworkSession::check_interval_ticks confirmed ticks, it hands the hash of the match to the session,
+ * which compares it with the other machine's (state_mismatch()).
  *
  * Like the NetworkSession, it doesn't send anything: the caller moves the messages, so it can be tested without sockets.
  */
@@ -94,6 +98,11 @@ public:
   [[nodiscard]] std::uint32_t confirmed_ticks() const { return session_.confirmed_ticks(); }
   /** @return The number of ticks run with a predicted input, waiting for the real one */
   [[nodiscard]] std::uint32_t predicted_ticks() const { return session_.predicted_ticks(); }
+
+  /** See NetworkSession::state_mismatch() */
+  [[nodiscard]] std::optional<std::uint32_t> state_mismatch() const { return session_.state_mismatch(); }
+  /** See NetworkSession::matched_checks() */
+  [[nodiscard]] std::uint32_t matched_checks() const { return session_.matched_checks(); }
 
   /** @return The number of rollbacks since the start of the match */
   [[nodiscard]] std::uint64_t rollbacks() const { return rollbacks_; }

@@ -107,6 +107,16 @@ TEST_CASE("Protocol: input messages round-trip and invalid ones are rejected") {
     const InputMessage ack_only {.received = 5, .first_tick = 9, .inputs = {}};
     CHECK(decode_input(encode_input(ack_only)) == ack_only);
   }
+  SUBCASE("with a state check") {
+    InputMessage with_check = message;
+    with_check.check = StateCheck {.ticks = 4096, .hash = 0xDEADBEEF};
+    datagram = encode_input(with_check);
+    CHECK(datagram.size() == 12 + 2 * 3 + 8);
+    CHECK(decode_input(datagram) == with_check);
+    // Only the whole check: 4 more bytes are invalid
+    datagram.resize(datagram.size() - 4);
+    CHECK_FALSE(decode_input(datagram));
+  }
   SUBCASE("truncated") {
     datagram.pop_back();
     CHECK_FALSE(decode_input(datagram));
@@ -553,6 +563,42 @@ TEST_CASE("NetworkSession: two machines with rollback end in the same game over 
   // The host runs ahead and predicts. The guest misses frames, so it's behind and rarely needs to.
   CHECK(host.rollbacks > 100);
   CHECK(host.resimulated_ticks > host.rollbacks);
+}
+
+TEST_CASE("NetworkSession: state checks are compared whichever machine has them first") {
+  constexpr std::uint32_t interval = NetworkSession::check_interval_ticks;
+  NetworkSession local(FieldSide::Left, 0);
+  // A message of the other machine with its check
+  const auto remote_message = [](const StateCheck& check) {
+    return encode_input({.received = 0, .first_tick = 0, .inputs = {}, .check = check});
+  };
+
+  // Ours first, then theirs
+  local.add_state_check({.ticks = interval, .hash = 1});
+  CHECK(local.receive_message(remote_message({.ticks = interval, .hash = 1})));
+  CHECK(local.matched_checks() == 1);
+  // The same check again (it's in every message until the next one): not counted twice
+  CHECK(local.receive_message(remote_message({.ticks = interval, .hash = 1})));
+  CHECK(local.matched_checks() == 1);
+
+  // Theirs first (we're behind), then ours
+  CHECK(local.receive_message(remote_message({.ticks = 3 * interval, .hash = 3})));
+  local.add_state_check({.ticks = 2 * interval, .hash = 2});
+  CHECK(local.matched_checks() == 1);
+  local.add_state_check({.ticks = 3 * interval, .hash = 3});
+  CHECK(local.matched_checks() == 2);
+  // Our check is sent
+  const auto message = decode_input(local.make_message());
+  REQUIRE(message);
+  CHECK(message->check == StateCheck {.ticks = 3 * interval, .hash = 3});
+  CHECK_FALSE(local.state_mismatch());
+
+  // A different hash: the first one is reported
+  local.add_state_check({.ticks = 4 * interval, .hash = 4});
+  local.add_state_check({.ticks = 5 * interval, .hash = 5});
+  CHECK(local.receive_message(remote_message({.ticks = 4 * interval, .hash = 40})));
+  CHECK(local.receive_message(remote_message({.ticks = 5 * interval, .hash = 50})));
+  CHECK(local.state_mismatch() == 4 * interval);
 }
 
 TEST_CASE("NetworkSession: messages of another match are ignored") {

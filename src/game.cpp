@@ -163,7 +163,7 @@ void Game::step() {
     volley_state(tick);
     break;
   case GameState::NetworkWaiting:
-    network_waiting_state();
+    network_waiting_state(tick);
     break;
   case GameState::NetworkRematch:
     network_rematch_state();
@@ -413,6 +413,13 @@ void Game::record_network_tick(const std::uint64_t now) {
   ++stats.ticks;
   stats.max_predicted = std::max(stats.max_predicted, network_match_->predicted_ticks());
 
+  if (const auto mismatch = network_match_->state_mismatch(); mismatch && !state_mismatch_logged_) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+      "The two machines' matches differ! Found by the state check after tick %u (checked every %u ticks)",
+      *mismatch - 1, net::NetworkSession::check_interval_ticks);
+    state_mismatch_logged_ = true;
+  }
+
   const std::uint64_t elapsed = now - stats.period_start;
   if (elapsed >= ns_per_second) {
     constexpr double ns_per_ms = 1e6;
@@ -429,6 +436,8 @@ void Game::record_network_tick(const std::uint64_t now) {
     }
     SDL_Log("Time sync: %.2f ticks ahead of the other machine, slowed down %.1f ms",
       network_match_->ticks_ahead(), static_cast<double>(stats.slowed_down) / ns_per_ms);
+    SDL_Log("State checks: %u matched%s", network_match_->matched_checks(),
+      network_match_->state_mismatch() ? ", the matches differ" : "");
     stats = {
       .period_start = now,
       .rollbacks_at_start = network_match_->rollbacks(),
@@ -454,6 +463,7 @@ void Game::start_network_match(const std::uint32_t seed, const MatchSettings& se
   wait_stats_ = {.period_start = SDL_GetTicksNS()};
   wait_start_.reset();
   gave_up_waiting_ = false;
+  state_mismatch_logged_ = false;
   pause_ = false;
   network_notice_.reset();
 
@@ -505,7 +515,11 @@ void Game::leave_network_game() {
   intro_view_->start();
 }
 
-void Game::network_waiting_state() {
+void Game::network_waiting_state(const TickInput& tick) {
+  if (tick.pause_toggle) {
+    leave_network_game();
+    return;
+  }
   SDL_SetRenderDrawColor(sdl_sys_.get_renderer(), 0x00, 0x00, 0x00, 0xFF);
   SDL_RenderClear(sdl_sys_.get_renderer());
 
@@ -523,6 +537,7 @@ void Game::network_waiting_state() {
   } else {
     lines.push_back(std::string(txt::str_net_connecting) + " " + connection_->peer_name());
   }
+  lines.emplace_back(txt::str_net_leave);
   message_view_->render(lines);
 }
 

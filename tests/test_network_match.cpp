@@ -28,8 +28,9 @@ struct Machine {
   int inputs_added {0};
 
   Machine(const FieldSide side, const std::uint8_t delay, const std::uint8_t max_prediction,
-          const std::uint32_t input_seed, const int skip_percent) :
-    network_match(side, delay, max_prediction, 0, 1234, {.speed = 0, .win_score = 3}), input_rng(input_seed), speed_rng(input_seed + 1),
+          const std::uint32_t input_seed, const int skip_percent, const std::uint32_t match_seed = 1234) :
+    network_match(side, delay, max_prediction, 0, match_seed, {.speed = 0, .win_score = 3}),
+    input_rng(input_seed), speed_rng(input_seed + 1),
     skip_percent(skip_percent)
   {}
 
@@ -128,6 +129,25 @@ TEST_CASE("NetworkMatch: two machines end with the same match over a bad network
   CHECK(guest.game_overs == 1);
   CHECK(host.finished);
   CHECK(guest.finished);
+  // The state checks found the same matches
+  CHECK_FALSE(host.network_match.state_mismatch());
+  CHECK_FALSE(guest.network_match.state_mismatch());
+  CHECK(host.network_match.matched_checks() > ticks / NetworkSession::check_interval_ticks / 2);
+  CHECK(guest.network_match.matched_checks() > ticks / NetworkSession::check_interval_ticks / 2);
+}
+
+TEST_CASE("NetworkMatch: the state checks detect matches that differ") {
+  std::uint8_t prediction {8};
+  SUBCASE("rollback") {}
+  SUBCASE("lockstep") { prediction = 0; }
+  CAPTURE(prediction);
+  // A different seed on each machine (a bug: they must have the same one): the random numbers differ from the start
+  Machine host(FieldSide::Left, 1, prediction, 1, 0, 1234);
+  Machine guest(FieldSide::Right, 1, prediction, 2, 25, 4321);
+  play(host, guest, 500);
+  CHECK(host.network_match.state_mismatch() == NetworkSession::check_interval_ticks);
+  CHECK(guest.network_match.state_mismatch() == NetworkSession::check_interval_ticks);
+  CHECK(host.network_match.matched_checks() == 0);
 }
 
 TEST_CASE("NetworkMatch: in lockstep it never predicts nor rolls back") {
