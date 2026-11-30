@@ -26,7 +26,7 @@ void Connection::update(const std::uint64_t now_ms) {
   }
 
   if (state_ == ConnectionState::Connected && now_ms - last_received_ms_ >= timeout_ms) {
-    disconnect();
+    disconnect(DisconnectReason::TimedOut);
   }
 
   // The guest asks to join until the host answers, then keeps the connection alive
@@ -77,6 +77,7 @@ void Connection::handle_datagram(const Datagram& datagram, const std::uint64_t n
   if (state_ == ConnectionState::Waiting && *type == MessageType::Hello) {
     transport_.set_peer(datagram.sender);
     setup_.seed = std::random_device{}();  // A new match, a new seed
+    peer_ready_.reset();
     state_ = ConnectionState::Connected;
   }
   // Ignore everyone else
@@ -102,7 +103,12 @@ void Connection::handle_datagram(const Datagram& datagram, const std::uint64_t n
     break;
   case MessageType::Bye:
     if (state_ == ConnectionState::Connected) {
-      disconnect();
+      disconnect(DisconnectReason::PeerLeft);
+    }
+    break;
+  case MessageType::Ready:
+    if (const auto ready = decode_ready(datagram.data)) {
+      peer_ready_ = *ready;
     }
     break;
   case MessageType::Input:
@@ -113,8 +119,10 @@ void Connection::handle_datagram(const Datagram& datagram, const std::uint64_t n
   }
 }
 
-void Connection::disconnect() {
+void Connection::disconnect(const DisconnectReason reason) {
+  disconnect_reason_ = reason;
   input_messages_.clear();
+  peer_ready_.reset();
   if (is_host_) {
     transport_.clear_peer();
     state_ = ConnectionState::Waiting;

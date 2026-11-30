@@ -8,10 +8,11 @@
 namespace pika::net {
 
 NetworkSession::NetworkSession(const FieldSide local_side, const std::uint8_t input_delay,
-                               const std::uint8_t max_prediction) :
+                               const std::uint8_t max_prediction, const std::uint8_t match_number) :
   local_side_(local_side),
   input_delay_(input_delay),
   max_prediction_(max_prediction),
+  match_number_(match_number),
   // The first input_delay ticks are idle for both players, and both machines know it
   local_inputs_(input_delay_),
   remote_inputs_(input_delay_),
@@ -81,6 +82,7 @@ TickInput NetworkSession::input(const std::uint32_t tick) {
     .left = local_is_left ? local.player : remote.player,
     .right = local_is_left ? remote.player : local.player,
     .pause_toggle = local.pause_toggle || remote.pause_toggle,
+    .settings = local.settings ? local.settings : remote.settings,
   };
 }
 
@@ -119,6 +121,7 @@ std::vector<std::uint8_t> NetworkSession::make_message() const {
   const std::size_t count = std::min(local_inputs_.size() - first, max_inputs_per_message);
   const auto window_begin = local_inputs_.begin() + static_cast<std::ptrdiff_t>(first);
   return encode_input({
+    .match = match_number_,
     .received = static_cast<std::uint32_t>(remote_inputs_.size()),
     .first_tick = static_cast<std::uint32_t>(first),
     .inputs = {window_begin, window_begin + static_cast<std::ptrdiff_t>(count)},
@@ -130,6 +133,10 @@ bool NetworkSession::receive_message(const std::span<const std::uint8_t> datagra
   if (!message) {
     return false;
   }
+  if (message->match != match_number_) {
+    return true;  // Valid, but of another match (a late one of the previous match)
+  }
+  heard_from_peer_ = true;
   // The ack only grows (an old, reordered message can carry a smaller one).
   // It can't be larger than the inputs we have sent.
   remote_received_ = std::clamp<std::uint32_t>(

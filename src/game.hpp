@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <string>
 
 #include "game_state.hpp"
 #include "pikaball/input.hpp"
@@ -12,6 +13,7 @@
 #include "view/volley_view.hpp"
 #include "view/options_view.hpp"
 #include "view/fps_view.hpp"
+#include "view/message_view.hpp"
 #include "sdl_system.hpp"
 
 #include <pikaball/controller/player_controller.hpp>
@@ -67,6 +69,7 @@ private:
   std::unique_ptr<view::VolleyView> volley_view_ {nullptr};
   std::unique_ptr<view::OptionsView> options_view_ {nullptr};
   std::unique_ptr<view::FPSView> fps_view_ {nullptr};
+  std::unique_ptr<view::MessageView> message_view_ {nullptr};
 
   // Frame rate management
   unsigned int target_fps_ {25}; // Possible speeds are 20 / 25 / 30 fps
@@ -108,8 +111,26 @@ private:
 
   // Connection to the other machine in a network game. Empty in a local game.
   std::optional<net::Connection> connection_;
+  // Host: this machine's local network address and port ("a.b.c.d:port"), to show while waiting.
+  // Empty if the address couldn't be found (only the port is shown).
+  std::string host_address_;
   // The current network match (input exchange, match, rollback). Empty outside network matches.
+  // After a match (NetworkRematch state), the finished one: it keeps sending its inputs, in case the other machine
+  // still needs them to finish it too.
   std::optional<net::NetworkMatch> network_match_;
+  // Number of the network match on the connection (0 for the first one, then one more for each rematch)
+  std::uint8_t match_number_ {0};
+  // After a match: this player asked for a rematch, with this Ready message (sent until the other machine plays it)
+  std::optional<net::ReadyMessage> rematch_ready_;
+  // After a match: the other machine already sent inputs of the next match (it started it)
+  bool peer_started_next_match_ {false};
+  // Time of the last Ready message sent (ms), and the pace to send it
+  std::uint64_t last_ready_sent_ms_ {0};
+  constexpr static std::uint64_t ready_interval_ms_ {100};
+  // Why the last network game ended (shown on the screen), and until when the guest shows it (ms)
+  std::optional<net::DisconnectReason> network_notice_;
+  std::uint64_t notice_end_ms_ {0};
+  constexpr static std::uint64_t notice_duration_ms_ {4000};
   // Ticks a network match can run ahead of the other machine's input, with rollback (0: lockstep)
   std::uint8_t max_prediction_ {0};
   // True if the last step couldn't run because the other machine's input hadn't arrived
@@ -189,12 +210,30 @@ private:
    */
   void record_network_tick(std::uint64_t now);
 
-  /** Start a network match with the match setup of the connection */
+  /** Start the first network match with the match setup of the connection */
   void start_network_match();
-  /** Leave the network match (when it ends, or the other machine leaves) */
+  /**
+   * Start a network match (the first one, or a rematch)
+   * @param seed Seed of the match (the same on both machines)
+   * @param settings Settings at the start (the same on both machines)
+   */
+  void start_network_match(std::uint32_t seed, const MatchSettings& settings);
+  /** The other machine is gone: end the network match, and show why */
   void end_network_match();
+  /** This player leaves the network game (options menu): go back to the local game */
+  void leave_network_game();
   /** Render the screen shown while waiting for the other machine */
   void network_waiting_state();
+  /** After a network match: show the result, and start the rematch once both players asked for it */
+  void network_rematch_state();
+  /** After the other machine left: show why, then go back to the intro */
+  void network_notice_state();
+  /** @return The message line that tells why the last network game ended (empty if none) */
+  [[nodiscard]] std::string network_notice_text() const;
+  /** @return The settings chosen in the options menu (the host sends them in its inputs) */
+  [[nodiscard]] MatchSettings selected_settings() const;
+  /** Use the settings of a network match: its speed, and (on the guest) show them in the options menu */
+  void apply_network_settings(const MatchSettings& settings);
 
   /**
    * Start a new local game (from the menu)
@@ -225,6 +264,13 @@ private:
   void change_game_speed(SpeedOptionSelection speed);
   void change_win_score(PointsOptionSelection win_points);
   void change_music(OnOffSelection music);
+
+  /** @return The frames per second of a speed option */
+  static unsigned int fps_for(SpeedOptionSelection speed);
+  /** @return The points to win of a points option */
+  static int win_score_for(PointsOptionSelection points);
+  /** @return The points option with these points to win (the closest one) */
+  static PointsOptionSelection points_for(int win_score);
 };
 
 } // namespace pika

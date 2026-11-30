@@ -2,6 +2,7 @@
 #define PIKA_OPTIONS_VIEW_HPP
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,10 +73,16 @@ public:
    * Render the Option name (title) and the option values
    */
   void render() {
+    SDL_SetTextureAlphaMod(name_texture_.get(), alpha());
     SDL_RenderTexture(renderer_, name_texture_.get(), nullptr, &name_dst_);
 
     // Render option values
     render_values();
+  }
+
+  /** A locked option is shown dimmed (it can't be changed, e.g. the host's settings on the guest) */
+  void set_locked(const bool locked) {
+    locked_ = locked;
   }
 
   /**
@@ -103,6 +110,21 @@ protected:
   const int y_position_ = 0;
   SDL_FRect name_dst_ {};
   int selected_ = 0;
+  bool locked_ = false;
+
+  /** @return The alpha to draw the texts with */
+  [[nodiscard]] std::uint8_t alpha() const {
+    return locked_ ? 110 : 255;
+  }
+};
+
+/** An option without values: an action selected with Enter */
+class OptionItemAction final : public OptionItem {
+public:
+  using OptionItem::OptionItem;
+
+  void select_opt_value(int) override {}
+  void render_values() override {}
 };
 
 class OptionItemList final : public OptionItem {
@@ -179,6 +201,7 @@ public:
         text_texture = opt_textures_[i].get();
       }
 
+      SDL_SetTextureAlphaMod(text_texture, alpha());
       const int opt_w = opt_textures_[i]->w * opt_h / 40;
       const SDL_FRect opt_dst {
         .x = static_cast<float>(cur_render_x),
@@ -245,6 +268,10 @@ public:
     music_options->add_option(txt::str_off);
     music_option_ = std::move(music_options);
 
+    leave_option_ = std::make_unique<OptionItemAction>(
+      renderer_, text_font_, txt::str_opt_leave, background_dst.y + 262
+    );
+
     start();
   }
 
@@ -273,6 +300,17 @@ public:
     music_option_->select_opt_value(static_cast<int>(selection));
   }
 
+  /**
+   * Show the rows of a network game
+   * @param network True to show the row to leave the network game
+   * @param settings_locked True if the speed and points can't be changed (they're the host's)
+   */
+  void set_network(const bool network, const bool settings_locked) {
+    network_ = network;
+    speed_option_->set_locked(settings_locked);
+    points_option_->set_locked(settings_locked);
+  }
+
   /** Render the options text */
   void render() const {
     if (renderer_ == nullptr || sprite_sheet_ == nullptr) {
@@ -296,6 +334,9 @@ public:
     speed_option_->render();
     points_option_->render();
     music_option_->render();
+    if (network_) {
+      leave_option_->render();
+    }
 
     // Render pokeball at the selected option item
     const SDL_FRect& selected_option_dst = option(selection_).get_position();
@@ -319,7 +360,9 @@ private:
   std::unique_ptr<OptionItem> speed_option_;
   std::unique_ptr<OptionItem> points_option_;
   std::unique_ptr<OptionItem> music_option_;
+  std::unique_ptr<OptionItem> leave_option_;
   OptionMenuSelection selection_ = OptionMenuSelection::Speed;
+  bool network_ = false;
 
   /** Get the option item for a menu selection */
   [[nodiscard]] OptionItem& option(const OptionMenuSelection selection) const {
@@ -327,6 +370,7 @@ private:
       case OptionMenuSelection::Speed:  return *speed_option_;
       case OptionMenuSelection::Points: return *points_option_;
       case OptionMenuSelection::Music:  return *music_option_;
+      case OptionMenuSelection::Leave:  return *leave_option_;
     }
     // Only reachable with an invalid enum value: degrade instead of undefined behaviour
     SDL_assert(false && "Unknown OptionMenuSelection in OptionsView");

@@ -9,6 +9,8 @@ enum class GameState {
   Menu,
   VolleyGame,
   NetworkWaiting,  // Network game: waiting for the other machine before the match starts
+  NetworkRematch,  // Network game: after a match, waiting for both players to ask for a rematch
+  NetworkNotice,   // Network game over: a message (the other machine left), then the intro
 };
 
 /** Menu sub-states */
@@ -38,8 +40,9 @@ enum class OptionMenuSelection {
   Speed = 0,
   Points = 1,
   Music = 2,
+  Leave = 3,  // Network games only
 };
-template <> inline constexpr int option_count<OptionMenuSelection> = 3;
+template <> inline constexpr int option_count<OptionMenuSelection> = 4;
 
 enum class SpeedOptionSelection {
   Slow = 0,

@@ -127,6 +127,16 @@ TEST_CASE("UdpTransport: wait_for_data blocks until a datagram arrives, or the t
   CHECK(receiver.wait_for_data(milliseconds(1000)));
 }
 
+TEST_CASE("find_local_address: a usable address, or nothing") {
+  // Depends on the machine's network: it can only check that the address isn't a placeholder
+  const auto ip = find_local_address();
+  if (ip) {
+    CHECK((*ip)[0] != 0);
+    CHECK((*ip)[0] != 127);
+    MESSAGE("Local address: " << PeerAddress {.ip = *ip, .port = 0}.to_string());
+  }
+}
+
 TEST_CASE("Connection: handshake over loopback UDP") {
   const MatchSetup setup {.seed = 12345, .input_delay = 2, .speed = 1, .points = 2, .host_side = FieldSide::Right};
   Connection host = Connection::host(0, setup);  // Any free port
@@ -159,9 +169,18 @@ TEST_CASE("Connection: handshake over loopback UDP") {
     CHECK(connected(guest));
   }
 
+  SUBCASE("a Ready message from the guest is kept for the host") {
+    CHECK_FALSE(host.peer_ready());
+    const ReadyMessage ready {.match = 1, .seed = 0, .settings = {.speed = 1, .win_score = 15}};
+    guest.send(encode_ready(ready));
+    REQUIRE(run_until(now_ms, {&guest, &host}, [&] { return host.peer_ready().has_value(); }));
+    CHECK(host.peer_ready() == ready);
+  }
+
   SUBCASE("the guest says Bye, and the host accepts a new guest") {
     guest.send_bye();
     REQUIRE(run_until(now_ms, {&host}, [&] { return host.state() == ConnectionState::Waiting; }));
+    CHECK(host.disconnect_reason() == DisconnectReason::PeerLeft);
     CHECK(host.peer_name().empty());
 
     Connection new_guest = Connection::join("127.0.0.1", host.local_port());
@@ -173,6 +192,7 @@ TEST_CASE("Connection: handshake over loopback UDP") {
   SUBCASE("the host says Bye, and the guest is disconnected") {
     host.send_bye();
     REQUIRE(run_until(now_ms, {&guest}, [&] { return guest.state() == ConnectionState::Disconnected; }));
+    CHECK(guest.disconnect_reason() == DisconnectReason::PeerLeft);
   }
 
   SUBCASE("silence: both sides time out") {
@@ -187,6 +207,8 @@ TEST_CASE("Connection: handshake over loopback UDP") {
     guest.update(now_ms);
     CHECK(host.state() == ConnectionState::Waiting);
     CHECK(guest.state() == ConnectionState::Disconnected);
+    CHECK(host.disconnect_reason() == DisconnectReason::TimedOut);
+    CHECK(guest.disconnect_reason() == DisconnectReason::TimedOut);
   }
 }
 

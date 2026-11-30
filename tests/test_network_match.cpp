@@ -4,6 +4,7 @@
 #include <pikaball/random.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "fake_link.hpp"
@@ -22,16 +23,19 @@ struct Machine {
   int skip_percent;
   bool finished {false};
   int game_overs {0};
+  // The host's inputs carry its settings: settings_at(n) for its n-th input. Empty on the guest.
+  std::function<MatchSettings(int)> settings_at;
+  int inputs_added {0};
 
   Machine(const FieldSide side, const std::uint8_t delay, const std::uint8_t max_prediction,
           const std::uint32_t input_seed, const int skip_percent) :
-    network_match(side, delay, max_prediction, 1234, 3), input_rng(input_seed), speed_rng(input_seed + 1),
+    network_match(side, delay, max_prediction, 0, 1234, {.speed = 0, .win_score = 3}), input_rng(input_seed), speed_rng(input_seed + 1),
     skip_percent(skip_percent)
   {}
 
   /** Random local input: the directions change now and then, power hits are frequent, pauses are rare */
   SideInput random_input() {
-    return {
+    SideInput input {
       .player = {
         .direction_x = static_cast<DirX>(input_rng.rand_int() % 3 - 1),
         .direction_y = static_cast<DirY>(input_rng.rand_int() % 3 - 1),
@@ -39,6 +43,11 @@ struct Machine {
       },
       .pause_toggle = input_rng.rand_int() % 500 == 0,
     };
+    if (settings_at) {
+      input.settings = settings_at(inputs_added);
+    }
+    ++inputs_added;
+    return input;
   }
 
   /** A frame of the game loop, up to the last tick: schedule the local input, run a tick if possible, send */
@@ -131,8 +140,8 @@ TEST_CASE("NetworkMatch: in lockstep it never predicts nor rolls back") {
 }
 
 TEST_CASE("NetworkMatch: a wrong prediction is corrected on the next tick") {
-  NetworkMatch host(FieldSide::Left, 0, 4, 99, 15);
-  NetworkMatch guest(FieldSide::Right, 0, 0, 99, 15);
+  NetworkMatch host(FieldSide::Left, 0, 4, 0, 99, {.speed = 0, .win_score = 15});
+  NetworkMatch guest(FieldSide::Right, 0, 0, 0, 99, {.speed = 0, .win_score = 15});
 
   // The host runs 3 ticks ahead with idle predictions for the guest
   for (int i = 0; i < 3; ++i) {
@@ -186,8 +195,8 @@ constexpr SideInput walk {.player = {.direction_x = DirX::Right, .direction_y = 
 } // namespace
 
 TEST_CASE("NetworkMatch: each sound is played once, even when its tick runs again") {
-  NetworkMatch host(FieldSide::Left, 0, 4, 99, 15);
-  NetworkMatch guest(FieldSide::Right, 0, 0, 99, 15);
+  NetworkMatch host(FieldSide::Left, 0, 4, 0, 99, {.speed = 0, .win_score = 15});
+  NetworkMatch guest(FieldSide::Right, 0, 0, 0, 99, {.speed = 0, .win_score = 15});
   // Past the start of the game: the players can move
   play_synced(host, guest, static_cast<int>(Match::new_game_frames) + 5);
   REQUIRE(host.match().state() == VolleyGameState::PlayRound);
@@ -261,8 +270,8 @@ TEST_CASE("NetworkMatch: the game over is reported once its tick is confirmed") 
   }
   REQUIRE(game_over_tick + 4 < host_inputs.size());
 
-  NetworkMatch host(FieldSide::Left, 0, 4, 99, 1);
-  NetworkMatch guest(FieldSide::Right, 0, 0, 99, 1);
+  NetworkMatch host(FieldSide::Left, 0, 4, 0, 99, {.speed = 0, .win_score = 1});
+  NetworkMatch guest(FieldSide::Right, 0, 0, 0, 99, {.speed = 0, .win_score = 1});
   for (std::size_t tick = 0; tick < game_over_tick; ++tick) {
     host.add_local_input(host_inputs[tick]);
     guest.add_local_input({});
@@ -298,4 +307,27 @@ TEST_CASE("NetworkMatch: the game over is reported once its tick is confirmed") 
   host.add_local_input(host_inputs[game_over_tick + 4]);
   REQUIRE(host.ready());
   CHECK_FALSE(host.advance().game_over);
+}
+
+TEST_CASE("NetworkMatch: the host's settings change the match on the same tick on both machines") {
+  // 15 points to win at the start; the host changes the speed now and then, and lowers the points to 3
+  Machine host(FieldSide::Left, 2, 8, 1, 0);
+  Machine guest(FieldSide::Right, 2, 8, 2, 25);
+  const MatchSettings start {.speed = 0, .win_score = 15};
+  host.network_match = NetworkMatch(FieldSide::Left, 2, 8, 0, 1234, start);
+  guest.network_match = NetworkMatch(FieldSide::Right, 2, 8, 0, 1234, start);
+  host.settings_at = [](const int n) {
+    return MatchSettings {.speed = static_cast<std::uint8_t>((n / 300) % 3),
+                          .win_score = static_cast<std::uint8_t>(n < 1500 ? 15 : 3)};
+  };
+  play(host, guest, 5000);
+
+  CHECK(host.network_match.match() == guest.network_match.match());
+  CHECK(guest.network_match.match().settings().win_score == 3);
+  // The game ended with the new points (it would need 15 points before)
+  CHECK(host.network_match.match().state() == VolleyGameState::GameEnd);
+  CHECK(host.network_match.match().score_left() + host.network_match.match().score_right() < 15 + 14);
+  CHECK(std::max(host.network_match.match().score_left(), host.network_match.match().score_right()) >= 3);
+  CHECK(host.finished);
+  CHECK(guest.finished);
 }

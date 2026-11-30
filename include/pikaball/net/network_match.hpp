@@ -39,11 +39,12 @@ public:
    * @param local_side Side of the player of this machine
    * @param input_delay Ticks between reading a local input and applying it (the same on both machines)
    * @param max_prediction Ticks that can run ahead of the remote input (each machine can choose its own)
+   * @param match_number Number of the match on the connection (the same on both machines)
    * @param seed Seed of the match's random numbers (the same on both machines)
-   * @param win_score Points needed to win (the same on both machines)
+   * @param settings Settings at the start (the same on both machines). Then they come with the host's inputs.
    */
   NetworkMatch(FieldSide local_side, std::uint8_t input_delay, std::uint8_t max_prediction,
-               std::uint32_t seed, int win_score);
+               std::uint8_t match_number, std::uint32_t seed, const MatchSettings& settings);
 
   /** Schedule the local input. See NetworkSession::add_local_input(). */
   bool add_local_input(const SideInput& input) { return session_.add_local_input(input); }
@@ -51,6 +52,9 @@ public:
   [[nodiscard]] std::vector<std::uint8_t> make_message() const { return session_.make_message(); }
   /** Take an Input message of the other machine. See NetworkSession::receive_message(). */
   bool receive_message(const std::span<const std::uint8_t> datagram) { return session_.receive_message(datagram); }
+
+  /** See NetworkSession::heard_from_peer() */
+  [[nodiscard]] bool heard_from_peer() const { return session_.heard_from_peer(); }
 
   /** @return True if the current tick can run (see NetworkSession::ready()) */
   [[nodiscard]] bool ready() const { return session_.ready(); }

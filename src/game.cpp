@@ -51,14 +51,6 @@ constexpr E step_option(const E value, const int delta) {
   return static_cast<E>(std::clamp(std::to_underlying(value) + delta, 0, option_count<E> - 1));
 }
 
-/** Move an option by delta, wrapping around after the last one */
-template <typename E>
-constexpr E cycle_option(const E value, const int delta) {
-  static_assert(option_count<E> > 0, "Not an options menu enum");
-  constexpr int count = option_count<E>;
-  return static_cast<E>(((std::to_underlying(value) + delta) % count + count) % count);
-}
-
 } // namespace
 
 
@@ -75,6 +67,11 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
     sdl_sys_.get_font()
   );
   fps_view_ = std::make_unique<view::FPSView>(
+    sdl_sys_.get_renderer(),
+    sdl_sys_.get_sprite_sheet(),
+    sdl_sys_.get_font()
+  );
+  message_view_ = std::make_unique<view::MessageView>(
     sdl_sys_.get_renderer(),
     sdl_sys_.get_sprite_sheet(),
     sdl_sys_.get_font()
@@ -102,7 +99,12 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
         .host_side = net_config->host_side,
       };
       connection_ = net::Connection::host(net_config->port, setup);
-      SDL_Log("Hosting a network game on UDP port %u", connection_->local_port());
+      if (const auto ip = net::find_local_address()) {
+        host_address_ = net::PeerAddress {.ip = *ip, .port = connection_->local_port()}.to_string();
+        SDL_Log("Hosting a network game at %s", host_address_.c_str());
+      } else {
+        SDL_Log("Hosting a network game on UDP port %u (local address not found)", connection_->local_port());
+      }
     } else {
       connection_ = net::Connection::join(net_config->address, net_config->port);
       SDL_Log("Joining the network game at %s:%u", net_config->address.c_str(), net_config->port);
@@ -113,6 +115,8 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
     }
     // Skip the intro and menu, and wait for the other machine
     state_ = GameState::NetworkWaiting;
+    // The options menu has the row to leave, and the guest can't change the host's settings
+    options_view_->set_network(true, !connection_->is_host());
   }
 }
 
@@ -130,7 +134,17 @@ void Game::step() {
   const TickInput tick = compile_events();
   // In a network match, the simulation input comes from both machines
   waiting_for_peer_ = false;
-  if (network_match_ && !exchange_network_input(tick)) {
+  if (state_ == GameState::VolleyGame && network_match_ && rematch_ready_) {
+    // After a rematch starts, the other machine may not have it yet (the Ready messages can be lost):
+    // keep asking until its first input of this match arrives
+    if (network_match_->heard_from_peer()) {
+      rematch_ready_.reset();
+    } else if (SDL_GetTicks() - last_ready_sent_ms_ >= ready_interval_ms_) {
+      connection_->send(net::encode_ready(*rematch_ready_));
+      last_ready_sent_ms_ = SDL_GetTicks();
+    }
+  }
+  if (state_ == GameState::VolleyGame && network_match_ && !exchange_network_input(tick)) {
     // The other machine's input for this tick hasn't arrived yet: don't simulate or draw, retry at once
     waiting_for_peer_ = true;
     return;
@@ -150,6 +164,12 @@ void Game::step() {
     break;
   case GameState::NetworkWaiting:
     network_waiting_state();
+    break;
+  case GameState::NetworkRematch:
+    network_rematch_state();
+    break;
+  case GameState::NetworkNotice:
+    network_notice_state();
     break;
   }
 
@@ -248,7 +268,8 @@ TickInput Game::compile_events() {
 void Game::apply_tick_input(const TickInput& tick) {
   // The game can't be paused during the intro, or while waiting for the other machine.
   // In a volley game, the pause is part of the match (see volley_state).
-  if (tick.pause_toggle && state_ == GameState::Menu) {
+  // After a network match, the pause only shows the options menu (to leave).
+  if (tick.pause_toggle && (state_ == GameState::Menu || state_ == GameState::NetworkRematch)) {
     pause_ = !pause_;
   }
   // Pass the player inputs to the controllers
@@ -288,28 +309,34 @@ void Game::update_network() {
       break;
     }
     case net::ConnectionState::Waiting:
-      SDL_Log("The guest left. Waiting for a new guest on UDP port %u", connection_->local_port());
-      if (network_match_) {
-        end_network_match();
-      }
+      SDL_Log("The guest %s. Waiting for a new guest on UDP port %u",
+        connection_->disconnect_reason() == net::DisconnectReason::PeerLeft ? "left" : "stopped answering",
+        connection_->local_port());
+      end_network_match();
       break;
     case net::ConnectionState::Disconnected:
-      SDL_Log("The host left or stopped answering");
-      if (network_match_) {
-        end_network_match();
-      }
+      SDL_Log("The host %s",
+        connection_->disconnect_reason() == net::DisconnectReason::PeerLeft ? "left" : "stopped answering");
+      end_network_match();
       break;
     case net::ConnectionState::Connecting:
       break;
     }
   }
 
-  // Pass the other machine's inputs to the match (outside a match, they're not needed)
-  // The connection may have been closed above (the guest leaves when the match ends)
+  // Pass the other machine's inputs to the match (outside a match, they're not needed).
+  // The connection may have been closed above (the guest leaves when the host is gone).
   if (connection_) {
     for (const auto& message : connection_->take_input_messages()) {
       if (network_match_) {
         network_match_->receive_message(message);
+      }
+      // After a match, inputs of the next one mean that the other machine started it
+      if (state_ == GameState::NetworkRematch) {
+        const auto input = net::decode_input(message);
+        if (input && input->match == static_cast<std::uint8_t>(match_number_ + 1)) {
+          peer_started_next_match_ = true;
+        }
       }
     }
   }
@@ -324,6 +351,8 @@ bool Game::exchange_network_input(const TickInput& keyboard) {
       .power_hit = keyboard.left.power_hit || keyboard.right.power_hit,
     },
     .pause_toggle = keyboard.pause_toggle,
+    // The host's inputs carry its settings: both machines apply a change on the same tick
+    .settings = connection_->is_host() ? std::optional {selected_settings()} : std::nullopt,
   };
 
   bool send_now = network_match_->add_local_input(local);
@@ -410,11 +439,6 @@ void Game::record_network_tick(const std::uint64_t now) {
 
 void Game::start_network_match() {
   const net::MatchSetup& setup = connection_->setup();
-  wait_stats_ = {.period_start = SDL_GetTicksNS()};
-  wait_start_.reset();
-  gave_up_waiting_ = false;
-  pause_ = false;
-
   // The host's game settings
   if (setup.speed < option_count<SpeedOptionSelection>) {
     change_game_speed(static_cast<SpeedOptionSelection>(setup.speed));
@@ -422,34 +446,181 @@ void Game::start_network_match() {
   if (setup.points < option_count<PointsOptionSelection>) {
     change_win_score(static_cast<PointsOptionSelection>(setup.points));
   }
-  // Both machines must start from exactly the same state: a new match with the shared seed
-  network_match_.emplace(connection_->local_side(), setup.input_delay, max_prediction_, setup.seed, win_score_);
+  match_number_ = 0;
+  start_network_match(setup.seed, selected_settings());
+}
+
+void Game::start_network_match(const std::uint32_t seed, const MatchSettings& settings) {
+  wait_stats_ = {.period_start = SDL_GetTicksNS()};
+  wait_start_.reset();
+  gave_up_waiting_ = false;
+  pause_ = false;
+  network_notice_.reset();
+
+  // Both machines must start from exactly the same state: a new match with the shared seed and settings
+  network_match_.emplace(connection_->local_side(), connection_->setup().input_delay, max_prediction_,
+                         match_number_, seed, settings);
+  apply_network_settings(settings);
   enter_volley_game();
 }
 
 void Game::end_network_match() {
   network_match_.reset();
+  rematch_ready_.reset();
   sdl_sys_.get_sound()->stop_music();
   pause_ = false;
   frame_counter_ = 0;
+  option_menu_select_ = OptionMenuSelection::Speed;
   target_frame_duration_ = ns_per_second / target_fps_;
+  network_notice_ = connection_->disconnect_reason();
 
   if (connection_->is_host()) {
-    // Wait for the next guest (the current one leaves, or is already gone)
+    // Wait for the next guest, with the current settings
+    connection_->set_setup_options(static_cast<std::uint8_t>(std::to_underlying(speed_opt_select_)),
+                                   static_cast<std::uint8_t>(std::to_underlying(points_opt_select_)));
     state_ = GameState::NetworkWaiting;
   } else {
-    // The guest leaves and goes back to the local game
-    connection_->send_bye();
+    // The guest is done with this host: show why, then go back to the local game
     connection_.reset();
+    options_view_->set_network(false, false);
+    notice_end_ms_ = SDL_GetTicks() + notice_duration_ms_;
+    state_ = GameState::NetworkNotice;
+  }
+}
+
+void Game::leave_network_game() {
+  SDL_Log("Leaving the network game");
+  connection_->send_bye();
+  connection_.reset();
+  network_match_.reset();
+  rematch_ready_.reset();
+  network_notice_.reset();
+  options_view_->set_network(false, false);
+  sdl_sys_.get_sound()->stop_music();
+  pause_ = false;
+  option_menu_select_ = OptionMenuSelection::Speed;
+  target_frame_duration_ = ns_per_second / target_fps_;
+  frame_counter_ = 0;
+  state_ = GameState::Intro;
+  intro_view_->start();
+}
+
+void Game::network_waiting_state() {
+  SDL_SetRenderDrawColor(sdl_sys_.get_renderer(), 0x00, 0x00, 0x00, 0xFF);
+  SDL_RenderClear(sdl_sys_.get_renderer());
+
+  std::vector<std::string> lines;
+  if (network_notice_) {
+    lines.push_back(network_notice_text());
+  }
+  if (connection_->is_host()) {
+    lines.emplace_back(txt::str_net_waiting);
+    if (!host_address_.empty()) {
+      lines.push_back(std::string(txt::str_net_address) + " " + host_address_);
+    } else {
+      lines.push_back(std::string(txt::str_net_port) + " " + std::to_string(connection_->local_port()));
+    }
+  } else {
+    lines.push_back(std::string(txt::str_net_connecting) + " " + connection_->peer_name());
+  }
+  message_view_->render(lines);
+}
+
+void Game::network_rematch_state() {
+  // The final frame of the match stays on the screen
+  volley_view_->render(network_match_->match().frame());
+
+  const auto next_match = static_cast<std::uint8_t>(match_number_ + 1);
+  const std::uint64_t now_ms = SDL_GetTicks();
+  // Enter asks for a rematch (not while the options menu is open: there, Enter is for the menu)
+  if (!rematch_ready_ && menu_input_.enter && !paused()) {
+    // The host chooses the seed and the settings of the next match (the guest's are ignored)
+    rematch_ready_ = net::ReadyMessage {
+      .match = next_match,
+      .seed = connection_->is_host() ? std::random_device{}() : 0,
+      .settings = selected_settings(),
+    };
+    last_ready_sent_ms_ = 0;
+    sdl_sys_.get_sound()->pi();
+  }
+  if (rematch_ready_ && now_ms - last_ready_sent_ms_ >= ready_interval_ms_) {
+    connection_->send(net::encode_ready(*rematch_ready_));
+    last_ready_sent_ms_ = now_ms;
+  }
+  // Keep sending the inputs of the finished match: the other machine may still need them to finish it
+  const std::uint64_t now = SDL_GetTicksNS();
+  if (now - last_input_sent_ >= network_resend_interval_) {
+    connection_->send(network_match_->make_message());
+    last_input_sent_ = now;
+  }
+
+  // The other machine wants the rematch: its Ready message (the guest needs the host's: it has the seed
+  // and the settings), or the inputs of the next match (it already started it)
+  const auto& peer_ready = connection_->peer_ready();
+  const bool peer_ready_now = peer_ready && peer_ready->match == next_match;
+  const bool peer_wants_rematch = peer_ready_now || (connection_->is_host() && peer_started_next_match_);
+
+  if (rematch_ready_ && peer_wants_rematch) {
+    const net::ReadyMessage& start = connection_->is_host() ? *rematch_ready_ : *peer_ready;
+    match_number_ = next_match;
+    SDL_Log("Rematch: match %u", match_number_);
+    start_network_match(start.seed, start.settings);
+    return;
+  }
+
+  std::vector<std::string> lines;
+  if (rematch_ready_) {
+    lines.emplace_back(txt::str_net_rematch_waiting);
+  } else {
+    if (peer_wants_rematch) {
+      lines.emplace_back(txt::str_net_peer_wants_rematch);
+    }
+    lines.emplace_back(txt::str_net_rematch);
+  }
+  lines.emplace_back(txt::str_net_options);
+  if (!paused()) {
+    message_view_->render(lines);
+  }
+}
+
+void Game::network_notice_state() {
+  SDL_SetRenderDrawColor(sdl_sys_.get_renderer(), 0x00, 0x00, 0x00, 0xFF);
+  SDL_RenderClear(sdl_sys_.get_renderer());
+  message_view_->render({network_notice_text()});
+
+  // Enter skips it
+  if (SDL_GetTicks() >= notice_end_ms_ || menu_input_.enter) {
+    network_notice_.reset();
+    frame_counter_ = 0;
     state_ = GameState::Intro;
     intro_view_->start();
   }
 }
 
-void Game::network_waiting_state() {
-  // TODO: Show a waiting screen. For now, the window stays black.
-  SDL_SetRenderDrawColor(sdl_sys_.get_renderer(), 0x00, 0x00, 0x00, 0xFF);
-  SDL_RenderClear(sdl_sys_.get_renderer());
+std::string Game::network_notice_text() const {
+  if (!network_notice_) {
+    return {};
+  }
+  return *network_notice_ == net::DisconnectReason::PeerLeft ? txt::str_net_peer_left : txt::str_net_connection_lost;
+}
+
+MatchSettings Game::selected_settings() const {
+  return {
+    .speed = static_cast<std::uint8_t>(std::to_underlying(speed_opt_select_)),
+    .win_score = static_cast<std::uint8_t>(win_score_for(points_opt_select_)),
+  };
+}
+
+void Game::apply_network_settings(const MatchSettings& settings) {
+  const auto speed = static_cast<SpeedOptionSelection>(
+    std::min<int>(settings.speed, option_count<SpeedOptionSelection> - 1));
+  target_fps_ = fps_for(speed);
+  win_score_ = settings.win_score;
+  if (!connection_->is_host()) {
+    // The guest's options menu shows the host's settings (it can't change them)
+    speed_opt_select_ = speed;
+    points_opt_select_ = points_for(settings.win_score);
+  }
 }
 
 void Game::start_volley_game(const std::uint32_t seed) {
@@ -586,36 +757,54 @@ void Game::menu_state() {
 }
 
 void Game::menu_options_state() {
-  if (!paused() || state_ == GameState::Intro || state_ == GameState::NetworkWaiting) {
+  if (!paused() || state_ == GameState::Intro || state_ == GameState::NetworkWaiting ||
+      state_ == GameState::NetworkNotice) {
     return;
   }
+  // In a network game, the host chooses the speed and points; the guest only sees them
+  const bool network = connection_.has_value();
+  const bool can_change_settings = !network || connection_->is_host();
 
   // Opposite keys on the same frame cancel each other
   const int row_delta = static_cast<int>(menu_input_.down) - static_cast<int>(menu_input_.up);
   const int value_delta = static_cast<int>(menu_input_.right) - static_cast<int>(menu_input_.left);
 
-  // Left/right changes the value of the selected option (without cycling)
-  // In a network match, speed and points come from the host's match setup and can't change yet
-  // TODO: Let the host change them, sent in its inputs so both machines apply them on the same tick
-  if (value_delta != 0) {
+  // Left/right changes the value of the selected option (without cycling).
+  // In a network match, the host's new speed and points go in its inputs, so both machines apply them on the
+  // same tick (see exchange_network_input and volley_state). Between matches, they're for the next match.
+  if (value_delta != 0 && can_change_settings) {
     switch (option_menu_select_) {
     case OptionMenuSelection::Speed:
-      if (!network_match_) {
+      if (network) {
+        speed_opt_select_ = step_option(speed_opt_select_, value_delta);
+      } else {
         change_game_speed(step_option(speed_opt_select_, value_delta));
       }
       break;
     case OptionMenuSelection::Points:
-      if (!network_match_) {
+      if (network) {
+        points_opt_select_ = step_option(points_opt_select_, value_delta);
+      } else {
         change_win_score(step_option(points_opt_select_, value_delta));
       }
       break;
     case OptionMenuSelection::Music:
-      change_music(step_option(music_opt_select_, value_delta));
+    case OptionMenuSelection::Leave:
       break;
     }
   }
-  // Up/down moves to another option (cycling around)
-  option_menu_select_ = cycle_option(option_menu_select_, row_delta);
+  if (value_delta != 0 && option_menu_select_ == OptionMenuSelection::Music) {
+    change_music(step_option(music_opt_select_, value_delta));
+  }
+  // Enter on the last row leaves the network game
+  if (network && option_menu_select_ == OptionMenuSelection::Leave && menu_input_.enter) {
+    leave_network_game();
+    return;
+  }
+  // Up/down moves to another option (cycling around). The row to leave is only there in network games.
+  const int rows = network ? option_count<OptionMenuSelection> : option_count<OptionMenuSelection> - 1;
+  option_menu_select_ = static_cast<OptionMenuSelection>(
+    ((std::to_underlying(option_menu_select_) + row_delta) % rows + rows) % rows);
 
   options_view_->select_option(option_menu_select_);
   options_view_->select_speed(speed_opt_select_);
@@ -643,8 +832,12 @@ void Game::volley_state(const TickInput& tick) {
   }
   if (events.finished) {
     if (network_match_) {
-      // Both machines close the match after the same (confirmed) tick
-      end_network_match();
+      // Both machines end the match after the same (confirmed) tick. Then each player asks for a rematch.
+      state_ = GameState::NetworkRematch;
+      rematch_ready_.reset();
+      peer_started_next_match_ = false;
+      pause_ = false;
+      target_frame_duration_ = ns_per_second / target_fps_;
       return;
     }
     match_.reset();
@@ -652,6 +845,11 @@ void Game::volley_state(const TickInput& tick) {
     state_ = GameState::Intro;
     intro_view_->start();
     return;
+  }
+
+  // The speed of a network match comes with the host's inputs (the same tick on both machines)
+  if (network_match_) {
+    apply_network_settings(match.settings());
   }
 
   // Slow motion after a point. It's ignored while paused, so the options menu runs at normal speed.
@@ -683,32 +881,13 @@ void Game::display_fps() {
 
 void Game::change_game_speed(const SpeedOptionSelection speed) {
   speed_opt_select_ = speed;
-  switch (speed) {
-    case SpeedOptionSelection::Slow:
-      target_fps_ = 20;
-      break;
-    case SpeedOptionSelection::Medium:
-      target_fps_ = 25;
-      break;
-    case SpeedOptionSelection::Fast:
-      target_fps_ = 30;
-      break;
-  }
+  target_fps_ = fps_for(speed);
   target_frame_duration_ = ns_per_second / target_fps_;
 }
+
 void Game::change_win_score(const PointsOptionSelection win_points) {
   points_opt_select_ = win_points;
-  switch (win_points) {
-  case PointsOptionSelection::Five:
-    win_score_ = 5;
-    break;
-  case PointsOptionSelection::Ten:
-    win_score_ = 10;
-    break;
-  case PointsOptionSelection::Fifteen:
-    win_score_ = 15;
-    break;
-  }
+  win_score_ = win_score_for(win_points);
   // Also for the game being played (options menu of a local game)
   if (match_) {
     match_->set_win_score(win_score_);
@@ -731,6 +910,37 @@ void Game::change_music(const OnOffSelection music) {
     sdl_sys_.get_sound()->stop_music();
     break;
   }
+}
+
+unsigned int Game::fps_for(const SpeedOptionSelection speed) {
+  switch (speed) {
+  case SpeedOptionSelection::Slow:
+    return 20;
+  case SpeedOptionSelection::Medium:
+    return 25;
+  case SpeedOptionSelection::Fast:
+    return 30;
+  }
+  return 25;
+}
+
+int Game::win_score_for(const PointsOptionSelection points) {
+  switch (points) {
+  case PointsOptionSelection::Five:
+    return 5;
+  case PointsOptionSelection::Ten:
+    return 10;
+  case PointsOptionSelection::Fifteen:
+    return 15;
+  }
+  return 15;
+}
+
+PointsOptionSelection Game::points_for(const int win_score) {
+  if (win_score <= 5) {
+    return PointsOptionSelection::Five;
+  }
+  return win_score <= 10 ? PointsOptionSelection::Ten : PointsOptionSelection::Fifteen;
 }
 
 } // namespace pika

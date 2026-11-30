@@ -31,6 +31,7 @@ enum class MessageType : std::uint8_t {
   Welcome = 2,  // Host -> guest: accepts and sends the match setup (answers every Hello)
   Bye = 3,      // Either way: leaving the game
   Input = 4,    // Either way: the sender's inputs that the receiver hasn't confirmed yet
+  Ready = 5,    // Either way: after a match, the sender wants to play the next one (a rematch)
 };
 
 /** Everything both machines must agree on before the first frame. Chosen by the host. */
@@ -46,9 +47,12 @@ struct MatchSetup {
 
 /**
  * Input message: a window of consecutive inputs of the sender's player, plus an ack.
- * Layout after the header: u32 received, u32 first_tick, u8 count, count x u16 inputs.
+ * Layout after the header: u8 match, u32 received, u32 first_tick, u8 count, count x u16 inputs.
  */
 struct InputMessage {
+  // Number of the match on this connection (0 for the first one, wrapping around): messages of another match
+  // (late ones of the previous match) are ignored
+  std::uint8_t match {0};
   // Number of the receiver's inputs the sender holds (all ticks below this one): the ack
   std::uint32_t received {0};
   // Tick of the first input in the window
@@ -59,13 +63,28 @@ struct InputMessage {
   bool operator==(const InputMessage&) const = default;
 };
 
+/**
+ * Ready message: after a match, the sender wants to play the next one. Sent again and again until the other
+ * machine is in the new match. The host's message sets the seed and settings of the new match (the guest's
+ * are ignored). Layout after the header: u8 match, u32 seed, u8 speed, u8 win_score.
+ */
+struct ReadyMessage {
+  // Number of the match to play
+  std::uint8_t match {0};
+  std::uint32_t seed {0};
+  MatchSettings settings {};
+
+  bool operator==(const ReadyMessage&) const = default;
+};
+
 /** Most inputs in one message. The window of unacknowledged inputs is cut to this size. */
 constexpr std::size_t max_inputs_per_message {64};
 
 /**
  * Pack a SideInput in 16 bits:
- * bits 0-1 x direction, bits 2-3 y direction (0 none, 1 negative, 2 positive), bit 4 power hit, bit 5 pause.
- * Bits 6-15 are reserved (0).
+ * bits 0-1 x direction, bits 2-3 y direction (0 none, 1 negative, 2 positive), bit 4 power hit, bit 5 pause,
+ * bit 6 settings present (the host's inputs), bits 7-8 speed option, bits 9-12 points to win (1-15).
+ * Bits 13-15 are reserved (0).
  */
 std::uint16_t encode_side_input(const SideInput& input);
 
@@ -85,6 +104,11 @@ std::optional<MessageType> decode_type(std::span<const std::uint8_t> datagram);
 
 /** @return The match setup, or nothing if the datagram is not a valid Welcome message */
 std::optional<MatchSetup> decode_welcome(std::span<const std::uint8_t> datagram);
+
+std::vector<std::uint8_t> encode_ready(const ReadyMessage& message);
+
+/** @return The ready message, or nothing if the datagram is not a valid Ready message */
+std::optional<ReadyMessage> decode_ready(std::span<const std::uint8_t> datagram);
 
 /** @param message At most max_inputs_per_message inputs */
 std::vector<std::uint8_t> encode_input(const InputMessage& message);

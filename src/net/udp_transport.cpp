@@ -28,6 +28,25 @@ std::string PeerAddress::to_string() const {
   return to_endpoint(*this).address().to_string() + ":" + std::to_string(port);
 }
 
+std::optional<std::array<std::uint8_t, 4>> find_local_address() {
+  // Connecting a UDP socket only chooses the route and the local address: no packet is sent
+  asio::io_context io_context;
+  udp::socket socket {io_context};
+  std::error_code error;
+  socket.open(udp::v4(), error);
+  if (!error) {
+    socket.connect(udp::endpoint(asio::ip::make_address_v4("8.8.8.8"), 53), error);
+  }
+  udp::endpoint local;
+  if (!error) {
+    local = socket.local_endpoint(error);
+  }
+  if (error || local.address().is_unspecified() || local.address().is_loopback()) {
+    return std::nullopt;
+  }
+  return local.address().to_v4().to_bytes();
+}
+
 struct UdpTransport::Impl {
   // Only run by wait_for_data(). The other operations are synchronous and non-blocking.
   asio::io_context io_context;

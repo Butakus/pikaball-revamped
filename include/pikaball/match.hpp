@@ -70,6 +70,12 @@ public:
   Match(std::uint32_t seed, int win_score);
 
   /**
+   * @param seed Seed for the simulation's random numbers. Network games must use the same seed on both machines.
+   * @param settings The settings at the start (they can change with the tick inputs)
+   */
+  Match(std::uint32_t seed, const MatchSettings& settings);
+
+  /**
    * Run one tick with the player inputs of the tick (both players on a keyboard, or a network match).
    * See the other advance().
    * @param tick The input of this tick (the player inputs, the pause toggle)
@@ -78,8 +84,8 @@ public:
   MatchEvents advance(const TickInput& tick);
 
   /**
-   * Run one tick: toggle the pause, update the physics and the round flow.
-   * While paused, nothing changes (except the pause itself).
+   * Run one tick: apply the new settings, toggle the pause, update the physics and the round flow.
+   * While paused, nothing changes (except the pause itself, and the settings).
    * @param tick The input of this tick (pause toggle; power hits to skip the game end animation)
    * @param controller_left Gives the input of the left player (e.g. a computer player, which reads the physics)
    * @param controller_right Gives the input of the right player
@@ -88,7 +94,10 @@ public:
   MatchEvents advance(const TickInput& tick, PlayerController& controller_left, PlayerController& controller_right);
 
   /** Change the points needed to win (options menu of a local game) */
-  void set_win_score(const int win_score) { win_score_ = win_score; }
+  void set_win_score(const int win_score) { settings_.win_score = static_cast<std::uint8_t>(win_score); }
+
+  /** @return The current settings */
+  [[nodiscard]] const MatchSettings& settings() const { return settings_; }
 
   /** @return The state to draw for the last tick */
   [[nodiscard]] const MatchFrame& frame() const { return frame_; }
@@ -112,7 +121,7 @@ private:
   unsigned int frame_counter_ {0};
   int score_left_ {0};
   int score_right_ {0};
-  int win_score_;
+  MatchSettings settings_;
   FieldSide next_serve_side_ {FieldSide::Left};
   bool paused_ {false};
   MatchFrame frame_;

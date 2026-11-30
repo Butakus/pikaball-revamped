@@ -23,6 +23,14 @@ struct PeerAddress {
   [[nodiscard]] std::string to_string() const;
 };
 
+/**
+ * Find this machine's IPv4 address on the local network, to show it to the players (a host listens on all of its
+ * addresses). It's the address of the network interface with the default route.
+ * Nothing is sent: it asks the system which interface a datagram to a public address would leave from.
+ * @return The address, or nothing if there is no network (or only the loopback)
+ */
+std::optional<std::array<std::uint8_t, 4>> find_local_address();
+
 /** A datagram and the machine that sent it */
 struct Datagram {
   std::vector<std::uint8_t> data;

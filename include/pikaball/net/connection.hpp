@@ -31,6 +31,12 @@ enum class ConnectionState {
   Disconnected,  // Guest: the host left or stopped answering. Final state.
 };
 
+/** Why the last peer is gone */
+enum class DisconnectReason {
+  PeerLeft,  // It said Bye (it left the game)
+  TimedOut,  // Nothing from it for the timeout (the connection was lost)
+};
+
 /**
  * Connection between the two machines of a network game.
  *
@@ -70,6 +76,16 @@ public:
    */
   bool wait_for_datagram(std::chrono::nanoseconds timeout) { return transport_.wait_for_data(timeout); }
 
+  /**
+   * Host: change the speed and points of the match setup, for the next guest (its Welcome).
+   * @param speed Speed option
+   * @param points Points option
+   */
+  void set_setup_options(const std::uint8_t speed, const std::uint8_t points) {
+    setup_.speed = speed;
+    setup_.points = points;
+  }
+
   /** Tell the peer that we are leaving (best effort, it may be lost). */
   void send_bye();
 
@@ -81,6 +97,12 @@ public:
    *         Messages are not decoded.
    */
   [[nodiscard]] std::vector<std::vector<std::uint8_t>> take_input_messages();
+
+  /** @return The Ready message of the peer for the latest match number it asked for (none since it connected) */
+  [[nodiscard]] const std::optional<ReadyMessage>& peer_ready() const { return peer_ready_; }
+
+  /** @return Why the last peer is gone (none if no peer has gone yet) */
+  [[nodiscard]] std::optional<DisconnectReason> disconnect_reason() const { return disconnect_reason_; }
 
   [[nodiscard]] ConnectionState state() const { return state_; }
   /** The match setup. Only valid once connected (the guest receives it from the host). */
@@ -109,12 +131,15 @@ private:
   std::uint64_t last_received_ms_ {0};
   // Input messages waiting for take_input_messages()
   std::vector<std::vector<std::uint8_t>> input_messages_;
+  // The peer's last Ready message
+  std::optional<ReadyMessage> peer_ready_;
+  std::optional<DisconnectReason> disconnect_reason_;
 
   Connection(UdpTransport transport, bool is_host, const MatchSetup& setup);
 
   void handle_datagram(const Datagram& datagram, std::uint64_t now_ms);
   /** Bye or timeout: the host waits for a new guest, the guest is done */
-  void disconnect();
+  void disconnect(DisconnectReason reason);
 };
 
 } // namespace pika::net

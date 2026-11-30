@@ -32,6 +32,19 @@ static constexpr char str_fast [] = "Rapido";
 static constexpr char str_5_pts [] = "5";
 static constexpr char str_10_pts [] = "10";
 static constexpr char str_15_pts [] = "15";
+static constexpr char str_opt_leave [] = "Salir";
+
+// Network game messages
+static constexpr char str_net_waiting [] = "Esperando a otro jugador";
+static constexpr char str_net_address [] = "Direccion";
+static constexpr char str_net_port [] = "Puerto UDP";
+static constexpr char str_net_connecting [] = "Conectando con";
+static constexpr char str_net_peer_left [] = "El otro jugador se ha ido";
+static constexpr char str_net_connection_lost [] = "Se ha perdido la conexion";
+static constexpr char str_net_rematch [] = "Enter: revancha";
+static constexpr char str_net_rematch_waiting [] = "Esperando al rival";
+static constexpr char str_net_peer_wants_rematch [] = "El rival pide revancha";
+static constexpr char str_net_options [] = "Esc: opciones";
 
 
 } // namespace pika::txt

@@ -17,8 +17,12 @@ private:
 } // namespace
 
 Match::Match(const std::uint32_t seed, const int win_score) :
+  Match(seed, MatchSettings {.speed = 0, .win_score = static_cast<std::uint8_t>(win_score)})
+{}
+
+Match::Match(const std::uint32_t seed, const MatchSettings& settings) :
   physics_(seed),
-  win_score_(win_score),
+  settings_(settings),
   frame_(capture_frame())
 {}
 
@@ -31,6 +35,10 @@ MatchEvents Match::advance(const TickInput& tick) {
 MatchEvents Match::advance(const TickInput& tick, PlayerController& controller_left,
                            PlayerController& controller_right) {
   MatchEvents events;
+  // The settings can change while paused (the host's options menu)
+  if (tick.settings) {
+    settings_ = *tick.settings;
+  }
   if (tick.pause_toggle) {
     paused_ = !paused_;
   }
@@ -79,7 +87,7 @@ void Match::update_physics(PlayerController& controller_left,
       // End of the round
       next_serve_side_ = update_score();
       frame_counter_ = 0;
-      if (score_left_ >= win_score_ || score_right_ >= win_score_) {
+      if (score_left_ >= settings_.win_score || score_right_ >= settings_.win_score) {
         // Game ended
         physics_.end_game(next_serve_side_);
         state_ = VolleyGameState::GameEnd;

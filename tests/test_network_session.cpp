@@ -55,11 +55,47 @@ TEST_CASE("Protocol: side inputs round-trip in 16 bits") {
   }
   CHECK_FALSE(decode_side_input(0x0003));  // x direction 3 doesn't exist
   CHECK_FALSE(decode_side_input(0x000C));  // y direction 3 doesn't exist
-  CHECK_FALSE(decode_side_input(0x0040));  // Reserved bit
+  CHECK_FALSE(decode_side_input(0x2000));  // Reserved bit
+}
+
+TEST_CASE("Protocol: the host's settings round-trip in the side input bits") {
+  for (std::uint8_t speed = 0; speed <= 3; ++speed) {
+    for (std::uint8_t win_score = 1; win_score <= 15; ++win_score) {
+      const SideInput input {
+        .player = {DirX::Right, DirY::Up, true},
+        .pause_toggle = true,
+        .settings = MatchSettings {.speed = speed, .win_score = win_score},
+      };
+      CHECK(decode_side_input(encode_side_input(input)) == input);
+    }
+  }
+  CHECK_FALSE(decode_side_input(0x0040));  // Settings with 0 points to win
+  CHECK_FALSE(decode_side_input(0x0200));  // Points to win without the settings bit
+  CHECK_FALSE(decode_side_input(0x0080));  // Speed without the settings bit
+}
+
+TEST_CASE("Protocol: ready messages round-trip and invalid ones are rejected") {
+  const ReadyMessage message {.match = 200, .seed = 0xCAFEF00D, .settings = {.speed = 2, .win_score = 10}};
+  std::vector<std::uint8_t> datagram = encode_ready(message);
+  CHECK(decode_type(datagram) == MessageType::Ready);
+  CHECK(decode_ready(datagram) == message);
+
+  SUBCASE("truncated") {
+    datagram.pop_back();
+    CHECK_FALSE(decode_ready(datagram));
+  }
+  SUBCASE("invalid settings") {
+    datagram.back() = 0;  // 0 points to win
+    CHECK_FALSE(decode_ready(datagram));
+  }
+  SUBCASE("another message") {
+    CHECK_FALSE(decode_ready(encode_message(MessageType::Hello)));
+  }
 }
 
 TEST_CASE("Protocol: input messages round-trip and invalid ones are rejected") {
   const InputMessage message {
+    .match = 7,
     .received = 123456,
     .first_tick = 70000,
     .inputs = {SideInput {}, hit(), SideInput {.player = input::move(DirX::Left), .pause_toggle = true}},
@@ -84,8 +120,8 @@ TEST_CASE("Protocol: input messages round-trip and invalid ones are rejected") {
     CHECK_FALSE(decode_input(datagram));
   }
   SUBCASE("more inputs than allowed") {
-    datagram[10] = static_cast<std::uint8_t>(max_inputs_per_message + 1);
-    datagram.resize(11 + 2 * (max_inputs_per_message + 1), 0);
+    datagram[11] = static_cast<std::uint8_t>(max_inputs_per_message + 1);
+    datagram.resize(12 + 2 * (max_inputs_per_message + 1), 0);
     CHECK_FALSE(decode_input(datagram));
   }
 }
@@ -517,4 +553,53 @@ TEST_CASE("NetworkSession: two machines with rollback end in the same game over 
   // The host runs ahead and predicts. The guest misses frames, so it's behind and rarely needs to.
   CHECK(host.rollbacks > 100);
   CHECK(host.resimulated_ticks > host.rollbacks);
+}
+
+TEST_CASE("NetworkSession: messages of another match are ignored") {
+  NetworkSession host(FieldSide::Left, 0, 0, 3);
+  NetworkSession old_guest(FieldSide::Right, 0, 0, 2);
+  NetworkSession guest(FieldSide::Right, 0, 0, 3);
+  host.add_local_input({});
+  old_guest.add_local_input(hit());
+  guest.add_local_input({});
+
+  // A late message of the previous match: valid, but not taken
+  CHECK(host.receive_message(old_guest.make_message()));
+  CHECK_FALSE(host.heard_from_peer());
+  CHECK_FALSE(host.ready());
+
+  // A message of this match
+  CHECK(host.receive_message(guest.make_message()));
+  CHECK(host.heard_from_peer());
+  REQUIRE(host.ready());
+  CHECK_FALSE(host.current_input().right.power_hit);
+}
+
+TEST_CASE("NetworkSession: the host's settings are part of the tick input, on both machines") {
+  NetworkSession host(FieldSide::Right, 0);
+  NetworkSession guest(FieldSide::Left, 0);
+  const MatchSettings settings {.speed = 2, .win_score = 5};
+  host.add_local_input({.player = {}, .pause_toggle = false, .settings = settings});
+  guest.add_local_input({});
+  REQUIRE(host.receive_message(guest.make_message()));
+  REQUIRE(guest.receive_message(host.make_message()));
+  REQUIRE(host.ready());
+  REQUIRE(guest.ready());
+  CHECK(host.current_input().settings == settings);
+  CHECK(guest.current_input().settings == settings);
+}
+
+TEST_CASE("NetworkSession: the prediction keeps the host's last settings") {
+  NetworkSession guest(FieldSide::Left, 0, 4);
+  NetworkSession host(FieldSide::Right, 0);
+  const MatchSettings settings {.speed = 1, .win_score = 10};
+  host.add_local_input({.player = {}, .pause_toggle = false, .settings = settings});
+  REQUIRE(guest.receive_message(host.make_message()));
+  guest.add_local_input({});
+  REQUIRE(guest.ready());
+  guest.advance();
+  // The next tick has no input from the host yet: its settings are predicted the same
+  guest.add_local_input({});
+  REQUIRE(guest.ready());
+  CHECK(guest.current_input().settings == settings);
 }

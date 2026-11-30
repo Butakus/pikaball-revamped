@@ -36,9 +36,10 @@ void add_late(Sound& sound, Sound& late) {
 } // namespace
 
 NetworkMatch::NetworkMatch(const FieldSide local_side, const std::uint8_t input_delay,
-                           const std::uint8_t max_prediction, const std::uint32_t seed, const int win_score) :
-  session_(local_side, input_delay, max_prediction),
-  match_(seed, win_score)
+                           const std::uint8_t max_prediction, const std::uint8_t match_number,
+                           const std::uint32_t seed, const MatchSettings& settings) :
+  session_(local_side, input_delay, max_prediction, match_number),
+  match_(seed, settings)
 {}
 
 MatchEvents NetworkMatch::advance() {

@@ -233,3 +233,34 @@ TEST_CASE("Match: the pause freezes the game") {
   CHECK_FALSE(match.paused());
   CHECK(match.frame_counter() != paused.frame_counter());
 }
+
+TEST_CASE("Match: new settings come with the tick input, also while paused") {
+  Match match {7, MatchSettings {.speed = 1, .win_score = 15}};
+  CHECK(match.settings() == MatchSettings {.speed = 1, .win_score = 15});
+
+  TickInput pause {};
+  pause.pause_toggle = true;
+  match.advance(pause);
+  REQUIRE(match.paused());
+
+  // The host changes them in the options menu, while paused
+  TickInput change {};
+  change.settings = MatchSettings {.speed = 2, .win_score = 1};
+  match.advance(change);
+  CHECK(match.settings() == MatchSettings {.speed = 2, .win_score = 1});
+  // A tick without settings keeps them
+  match.advance(idle_tick);
+  CHECK(match.settings().win_score == 1);
+
+  // Now the first point wins
+  match.advance(pause);
+  const auto ticks = random_ticks(11, 5000);
+  bool game_over = false;
+  for (std::size_t i = 0; i < ticks.size() && !game_over; ++i) {
+    TickInput tick = ticks[i];
+    tick.pause_toggle = false;
+    game_over = match.advance(tick).game_over;
+  }
+  CHECK(game_over);
+  CHECK(match.score_left() + match.score_right() == 1);
+}

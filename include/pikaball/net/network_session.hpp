@@ -57,8 +57,10 @@ public:
    *        With 0, each tick waits for the other machine's input of that same tick: only fine on a LAN.
    * @param max_prediction Ticks that can run ahead of the remote input, with a predicted one.
    *        0 (lockstep): every tick waits for the real remote input.
+   * @param match_number Number of the match on the connection: the messages of other matches are ignored
    */
-  NetworkSession(FieldSide local_side, std::uint8_t input_delay, std::uint8_t max_prediction = 0);
+  NetworkSession(FieldSide local_side, std::uint8_t input_delay, std::uint8_t max_prediction = 0,
+                 std::uint8_t match_number = 0);
 
   /**
    * Schedule the local input for tick current_tick() + input_delay.
@@ -79,6 +81,7 @@ public:
 
   /**
    * The input to simulate a tick with: the real inputs, or the local one and a prediction of the remote one.
+   * The settings come from whichever input has them (the host's).
    * The prediction is recorded: when the real input arrives, it's compared with it.
    * Use it for the current tick (if ready()), and to simulate the earlier ticks again after a misprediction.
    * @param tick A tick up to the current one, from the earliest misprediction (or the current tick) on
@@ -129,12 +132,15 @@ public:
   /** @return The last measurement of the ticks this machine is ahead of the other one (negative: behind) */
   [[nodiscard]] double ticks_ahead() const { return time_sync_.ticks_ahead(); }
 
+  /** @return True once a message of this match has arrived from the other machine (it's playing it too) */
+  [[nodiscard]] bool heard_from_peer() const { return heard_from_peer_; }
+
   /** @return The Input message to send now: the unacknowledged local inputs and our ack */
   [[nodiscard]] std::vector<std::uint8_t> make_message() const;
 
   /**
    * Take the inputs and ack from an Input message of the other machine.
-   * Duplicated, old and reordered messages are fine.
+   * Duplicated, old and reordered messages are fine. Messages of another match are ignored.
    * @return False if the datagram is not a valid Input message (it's ignored)
    */
   bool receive_message(std::span<const std::uint8_t> datagram);
@@ -143,7 +149,9 @@ private:
   FieldSide local_side_;
   std::uint8_t input_delay_;
   std::uint8_t max_prediction_;
+  std::uint8_t match_number_;
   std::uint32_t current_tick_ {0};
+  bool heard_from_peer_ {false};
 
   // Inputs of each player, indexed by tick. Always contiguous from tick 0.
   std::vector<SideInput> local_inputs_;
