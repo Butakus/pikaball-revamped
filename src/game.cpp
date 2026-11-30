@@ -328,11 +328,14 @@ bool Game::exchange_network_input(const TickInput& keyboard) {
 
   bool send_now = network_match_->add_local_input(local);
 
-  // Wait for the other machine's input of this tick (if it can't be predicted), but only for a short time.
+  // Wait for the other machine's input of this tick, but only for a short time.
   // A short wait is part of the step, so main counts it in the frame time: the next frame starts on time.
-  // After a longer wait, the step gives up and main retries at once (to avoid freezing the window).
-  // The step that finally runs the tick starts the frame schedule again, a bit later:
-  // that keeps this machine in step with the other one, without running late frames in a burst.
+  // - With rollback, the tick can run with a prediction, but it waits a little first (max_wait_before_predicting_):
+  //   on a good network the input arrives within that time, and nothing needs to be predicted.
+  // - When the tick can't run without the input (lockstep, or too many ticks predicted), the step gives up after
+  //   a short wait and main retries at once (to avoid freezing the window). The step that finally runs the tick
+  //   starts the frame schedule again, a bit later: that keeps this machine in step with the other one,
+  //   without running late frames in a burst.
   const std::uint64_t step_start = SDL_GetTicksNS();
   while (true) {
     const std::uint64_t now = SDL_GetTicksNS();
@@ -342,18 +345,22 @@ bool Game::exchange_network_input(const TickInput& keyboard) {
       last_input_sent_ = now;
       send_now = false;
     }
-    if (network_match_->ready()) {
+    const std::uint64_t waited = now - step_start;
+    if (network_match_->ready() && (network_match_->has_remote_input() || waited >= max_wait_before_predicting_)) {
+      // The wait tells the fine time sync whether this machine runs too early
+      network_match_->record_wait(std::chrono::nanoseconds(waited));
       return true;
     }
     if (!wait_start_) {
       wait_start_ = now;
     }
-    const std::uint64_t waited = now - step_start;
-    if (waited >= max_peer_wait_in_step_) {
+    const std::uint64_t max_wait = network_match_->ready() ? max_wait_before_predicting_ : max_peer_wait_in_step_;
+    if (waited >= max_wait) {
+      gave_up_waiting_ = true;
       return false;
     }
     // Wake up as soon as a datagram arrives
-    connection_->wait_for_datagram(std::chrono::nanoseconds(max_peer_wait_in_step_ - waited));
+    connection_->wait_for_datagram(std::chrono::nanoseconds(max_wait - waited));
     update_network();
     if (!network_match_) {
       return false;  // The match ended while waiting (the other machine left)
@@ -368,10 +375,11 @@ void Game::record_network_tick(const std::uint64_t now) {
     ++stats.waits;
     stats.total_wait += wait;
     stats.max_wait = std::max(stats.max_wait, wait);
-    if (wait > max_peer_wait_in_step_) {
+    if (gave_up_waiting_) {
       ++stats.long_waits;
     }
     wait_start_.reset();
+    gave_up_waiting_ = false;
   }
   ++stats.ticks;
   stats.max_predicted = std::max(stats.max_predicted, network_match_->predicted_ticks());
@@ -390,6 +398,8 @@ void Game::record_network_tick(const std::uint64_t now) {
         static_cast<unsigned long long>(network_match_->resimulated_ticks() - stats.resimulated_at_start),
         stats.max_predicted);
     }
+    SDL_Log("Time sync: %.2f ticks ahead of the other machine, slowed down %.1f ms",
+      network_match_->ticks_ahead(), static_cast<double>(stats.slowed_down) / ns_per_ms);
     stats = {
       .period_start = now,
       .rollbacks_at_start = network_match_->rollbacks(),
@@ -402,6 +412,7 @@ void Game::start_network_match() {
   const net::MatchSetup& setup = connection_->setup();
   wait_stats_ = {.period_start = SDL_GetTicksNS()};
   wait_start_.reset();
+  gave_up_waiting_ = false;
   pause_ = false;
 
   // The host's game settings
@@ -646,6 +657,14 @@ void Game::volley_state(const TickInput& tick) {
   // Slow motion after a point. It's ignored while paused, so the options menu runs at normal speed.
   const unsigned int fps = (match.slow_motion() && !match.paused()) ? slow_motion_fps_ : target_fps_;
   target_frame_duration_ = ns_per_second / fps;
+  if (network_match_) {
+    // A machine ahead of the other one makes its frames a bit longer (time sync)
+    const auto extra = static_cast<std::uint64_t>(
+      network_match_->take_frame_stretch(std::chrono::nanoseconds(target_frame_duration_)).count()
+    );
+    target_frame_duration_ += extra;
+    wait_stats_.slowed_down += extra;
+  }
 }
 
 void Game::display_fps() {

@@ -1,6 +1,7 @@
 #ifndef PIKA_NET_NETWORK_MATCH_HPP
 #define PIKA_NET_NETWORK_MATCH_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <span>
@@ -68,6 +69,17 @@ public:
    * @return True if it rolled back
    */
   bool roll_back();
+
+  /** See NetworkSession::has_remote_input() */
+  [[nodiscard]] bool has_remote_input() const { return session_.has_remote_input(); }
+  /** See NetworkSession::record_wait() */
+  void record_wait(const std::chrono::nanoseconds wait) { session_.record_wait(wait); }
+  /** See NetworkSession::take_frame_stretch() */
+  [[nodiscard]] std::chrono::nanoseconds take_frame_stretch(const std::chrono::nanoseconds frame_duration) {
+    return session_.take_frame_stretch(frame_duration);
+  }
+  /** See NetworkSession::ticks_ahead() */
+  [[nodiscard]] double ticks_ahead() const { return session_.ticks_ahead(); }
 
   /** @return The match after the last tick run (it may use predicted inputs) */
   [[nodiscard]] const Match& match() const { return match_; }

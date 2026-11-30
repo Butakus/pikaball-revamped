@@ -1,16 +1,19 @@
 #ifndef PIKA_NET_NETWORK_SESSION_HPP
 #define PIKA_NET_NETWORK_SESSION_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <pikaball/input.hpp>
 #include <pikaball/physics/physics_common.hpp>
 
 #include "protocol.hpp"
+#include "time_sync.hpp"
 
 namespace pika::net {
 
@@ -35,6 +38,11 @@ namespace pika::net {
  * predictions it handed out, and when the real input arrives and differs, it reports the earliest wrong tick
  * (take_misprediction): the caller must then restore its state before that tick and simulate again.
  * With max_prediction = 0, it's plain lockstep: a tick only runs with both real inputs.
+ *
+ * Time sync: each scheduled local input also measures how far this machine is ahead of the other one
+ * (see TimeSync), from the inputs held and the other machine's messages. And with rollback, the caller reports how
+ * long each tick waited for the remote input before running (record_wait), for the fine sync below a tick.
+ * When it's ahead, take_frame_stretch() tells the caller to make its frames a bit longer.
  *
  * This class only holds the logic, it doesn't send anything: the caller moves the messages
  * (make_message / receive_message), so it can be tested without sockets.
@@ -100,6 +108,27 @@ public:
    */
   [[nodiscard]] std::optional<std::uint32_t> take_misprediction();
 
+  /** @return True if the remote input of the current tick has arrived (it doesn't need a prediction) */
+  [[nodiscard]] bool has_remote_input() const { return current_tick_ < remote_inputs_.size(); }
+
+  /**
+   * Report how long the current tick waited for the remote input before running (fine time sync).
+   * Call it once per tick, before running it.
+   * @param wait The time from the start of the tick's step until the remote input arrived,
+   *        or until the tick ran with a prediction
+   */
+  void record_wait(std::chrono::nanoseconds wait);
+
+  /**
+   * How much longer the frame of the tick run last should be, to stay in time with the other machine.
+   * @param frame_duration The duration of that frame, without the stretch
+   * @return The time to add (0 if not ahead). Once per tick: later calls return 0.
+   */
+  [[nodiscard]] std::chrono::nanoseconds take_frame_stretch(std::chrono::nanoseconds frame_duration);
+
+  /** @return The last measurement of the ticks this machine is ahead of the other one (negative: behind) */
+  [[nodiscard]] double ticks_ahead() const { return time_sync_.ticks_ahead(); }
+
   /** @return The Input message to send now: the unacknowledged local inputs and our ack */
   [[nodiscard]] std::vector<std::uint8_t> make_message() const;
 
@@ -127,6 +156,29 @@ private:
   std::deque<SideInput> predictions_;
   // Earliest tick whose prediction was wrong, not taken yet
   std::optional<std::uint32_t> misprediction_;
+
+  TimeSync time_sync_;
+  // Input margin of the other machine, from its newest message (none before the first one)
+  std::optional<int> remote_margin_;
+  // Inputs the other machine had sent in its newest message (older, reordered messages are ignored)
+  std::uint32_t remote_sent_ {0};
+  // Local inputs scheduled since the other machine's last message with a new input
+  unsigned int ticks_without_message_ {0};
+  // After this many, its margin is out of date: it (or the network) has stalled
+  constexpr static unsigned int stall_ticks {3};
+  // Stretch of the frame of the tick scheduled last, not taken yet: from the whole-tick sync (a fraction of
+  // a frame), and from the fine sync
+  double frame_stretch_ {0.0};
+  std::chrono::nanoseconds fine_stretch_ {0};
+
+  /** @return The other machine's input margin, if its messages are recent */
+  [[nodiscard]] std::optional<int> recent_remote_margin() const;
+
+  // Margins are clamped to this (a broken peer can't overflow the measurement)
+  constexpr static int max_margin {1000};
+
+  /** @return The input margin with these numbers of inputs (see TimeSync) */
+  [[nodiscard]] int input_margin(std::uint64_t remote_inputs, std::uint64_t local_inputs) const;
 
   /** @return The prediction of the remote input after the last one received */
   [[nodiscard]] SideInput predict_remote() const;

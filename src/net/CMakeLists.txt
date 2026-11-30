@@ -5,6 +5,7 @@ add_library(${NET_LIB_NAME}
     connection.cpp
     network_session.cpp
     network_match.cpp
+    time_sync.cpp
 )
 target_include_directories(${NET_LIB_NAME} PUBLIC
     ${PROJECT_SOURCE_DIR}/include

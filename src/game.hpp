@@ -114,8 +114,14 @@ private:
   std::uint8_t max_prediction_ {0};
   // True if the last step couldn't run because the other machine's input hadn't arrived
   bool waiting_for_peer_ {false};
-  // Longest wait for the other machine's input inside one step (2 ms). See exchange_network_input().
+  // Longest wait for the other machine's input inside one step, when the tick can't run without it (2 ms).
+  // See exchange_network_input().
   constexpr static std::uint64_t max_peer_wait_in_step_ {ns_per_second / 500};
+  // With rollback, the wait for the other machine's input before predicting it (10 ms). It's part of the frame
+  // time, so it isn't visible; on a good network the input arrives within it, and nothing is predicted.
+  constexpr static std::uint64_t max_wait_before_predicting_ {ns_per_second / 100};
+  // The last step gave up waiting for the other machine (the frame schedule starts again)
+  bool gave_up_waiting_ {false};
   // While waiting, the Input message is re-sent at this pace (in case the last ones were lost)
   constexpr static std::uint64_t network_resend_interval_ {ns_per_second / 400};
   // Time of the last Input message sent, in nanoseconds
@@ -128,10 +134,11 @@ private:
     unsigned int waits {0};          // Ticks that had to wait for the other machine
     std::uint64_t total_wait {0};    // Sum of the waits (ns)
     std::uint64_t max_wait {0};      // Longest wait (ns)
-    unsigned int long_waits {0};     // Waits longer than a step: the frame schedule restarts
+    unsigned int long_waits {0};     // Waits that gave up the step: the frame schedule restarts
     std::uint64_t rollbacks_at_start {0};   // Rollbacks of the match at the start of the period
     std::uint64_t resimulated_at_start {0};  // Ticks simulated again, at the start of the period
     std::uint32_t max_predicted {0};        // Most ticks run ahead with predicted inputs
+    std::uint64_t slowed_down {0};          // Time added to the frames to stay in time (ns)
   };
   NetworkWaitStats wait_stats_ {};
   // When the wait for the current tick started (ns). Empty if it's not waiting.

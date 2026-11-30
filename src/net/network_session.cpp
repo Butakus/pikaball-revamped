@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <utility>
 
 namespace pika::net {
@@ -29,7 +30,27 @@ bool NetworkSession::add_local_input(const SideInput& input) {
   scheduled.pause_toggle |= carried_presses_.pause_toggle;
   carried_presses_ = {};
   local_inputs_.push_back(scheduled);
+
+  // Measure the time offset, once per tick (not while the other machine's margin is out of date)
+  const std::optional<int> remote_margin = recent_remote_margin();
+  ++ticks_without_message_;
+  frame_stretch_ = time_sync_.on_tick(input_margin(remote_inputs_.size(), local_inputs_.size()), remote_margin);
   return true;
+}
+
+void NetworkSession::record_wait(const std::chrono::nanoseconds wait) {
+  fine_stretch_ = time_sync_.on_wait(wait, recent_remote_margin());
+}
+
+std::chrono::nanoseconds NetworkSession::take_frame_stretch(const std::chrono::nanoseconds frame_duration) {
+  // When both ask for a longer frame, the larger one
+  const std::chrono::nanoseconds whole_tick {
+    std::llround(std::exchange(frame_stretch_, 0.0) * static_cast<double>(frame_duration.count()))};
+  return std::max(whole_tick, std::exchange(fine_stretch_, std::chrono::nanoseconds::zero()));
+}
+
+std::optional<int> NetworkSession::recent_remote_margin() const {
+  return ticks_without_message_ < stall_ticks ? remote_margin_ : std::nullopt;
 }
 
 bool NetworkSession::ready() const {
@@ -77,6 +98,13 @@ std::optional<std::uint32_t> NetworkSession::take_misprediction() {
   return std::exchange(misprediction_, std::nullopt);
 }
 
+int NetworkSession::input_margin(const std::uint64_t remote_inputs, const std::uint64_t local_inputs) const {
+  // The remote inputs held beyond the ones needed: the local tick runs input_delay ticks before its input's tick
+  return static_cast<int>(std::clamp<std::int64_t>(
+    static_cast<std::int64_t>(remote_inputs) - static_cast<std::int64_t>(local_inputs) + input_delay_,
+    -max_margin, max_margin));
+}
+
 SideInput NetworkSession::predict_remote() const {
   // The remote player keeps the same directions. Power hit and pause are single presses: predict none.
   SideInput prediction = remote_inputs_.empty() ? SideInput {} : remote_inputs_.back();
@@ -106,6 +134,18 @@ bool NetworkSession::receive_message(const std::span<const std::uint8_t> datagra
   // It can't be larger than the inputs we have sent.
   remote_received_ = std::clamp<std::uint32_t>(
     message->received, remote_received_, static_cast<std::uint32_t>(local_inputs_.size()));
+
+  // The other machine's input margin when it sent the message (the same measure as ours, from its side):
+  // the inputs it held from us, and its own inputs. Only from its newest message, and only if the window
+  // wasn't cut (the cut window doesn't show all its inputs).
+  const std::uint64_t sent = std::uint64_t {message->first_tick} + message->inputs.size();
+  if (sent > remote_sent_) {
+    ticks_without_message_ = 0;
+  }
+  if (message->inputs.size() < max_inputs_per_message && sent >= remote_sent_) {
+    remote_sent_ = static_cast<std::uint32_t>(sent);
+    remote_margin_ = input_margin(message->received, sent);
+  }
 
   // Append the inputs that continue our list. Older ones are duplicates.
   // A gap can't happen with a well-behaved peer (it sends from our ack), so ignore it.
