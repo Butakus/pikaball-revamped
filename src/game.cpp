@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
+#include <format>
 #include <random>
 #include <utility>
 
@@ -35,6 +37,8 @@ constexpr int p2_down = SDL_SCANCODE_DOWN;
 
 constexpr int menu_toggle = SDL_SCANCODE_ESCAPE;
 constexpr int fps_toggle = SDL_SCANCODE_F3;
+// Deletes the last character of a typed text (it repeats while held)
+constexpr int erase = SDL_SCANCODE_BACKSPACE;
 
 } // namespace pika::keys
 
@@ -49,6 +53,14 @@ template <typename E>
 constexpr E step_option(const E value, const int delta) {
   static_assert(option_count<E> > 0, "Not an options menu enum");
   return static_cast<E>(std::clamp(std::to_underlying(value) + delta, 0, option_count<E> - 1));
+}
+
+// Longest address the guest can type ("255.255.255.255:65535")
+constexpr std::size_t max_address_length {21};
+
+/** @return True if the character can be part of a typed address */
+constexpr bool is_address_char(const char c) {
+  return (c >= '0' && c <= '9') || c == '.' || c == ':';
 }
 
 } // namespace
@@ -76,6 +88,11 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
     sdl_sys_.get_sprite_sheet(),
     sdl_sys_.get_font()
   );
+  network_menu_view_ = std::make_unique<view::NetworkMenuView>(
+    sdl_sys_.get_renderer(),
+    sdl_sys_.get_sprite_sheet(),
+    sdl_sys_.get_font()
+  );
   // Initialize default option values
   options_view_->select_option(option_menu_select_);
   options_view_->select_speed(speed_opt_select_);
@@ -89,29 +106,9 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
   // Initialize frame time and FPS
   last_frame_timestamp_ = SDL_GetTicksNS();
 
+  // A network game from the command line skips the intro and menus
   if (net_config) {
-    if (net_config->role == net::NetConfig::Role::Host) {
-      const net::MatchSetup setup {
-        .seed = std::random_device{}(),
-        .input_delay = net_config->input_delay,
-        .settings = selected_settings(),
-        .host_side = net_config->host_side,
-      };
-      connection_ = net::Connection::host(net_config->port, setup);
-      if (const auto ip = net::find_local_address()) {
-        host_address_ = net::PeerAddress {.ip = *ip, .port = connection_->local_port()}.to_string();
-        SDL_Log("Hosting a network game at %s", host_address_.c_str());
-      } else {
-        SDL_Log("Hosting a network game on UDP port %u (local address not found)", connection_->local_port());
-      }
-    } else {
-      connection_ = net::Connection::join(net_config->address, net_config->port);
-      SDL_Log("Joining the network game at %s:%u", net_config->address.c_str(), net_config->port);
-    }
-    // Skip the intro and menu, and wait for the other machine
-    state_ = GameState::NetworkWaiting;
-    // The options menu has the row to leave, and the guest can't change the host's settings
-    options_view_->set_network(true, !connection_->is_host());
+    start_network_game(*net_config);
   }
 }
 
@@ -166,6 +163,9 @@ void Game::step() {
   case GameState::NetworkNotice:
     network_notice_state();
     break;
+  case GameState::NetworkMenu:
+    network_menu_state(tick);
+    break;
   }
 
   // Always enter the menu state. If the game is not paused, it will return immediately.
@@ -181,10 +181,13 @@ void Game::step() {
 
 void Game::handle_event(const SDL_Event * event) {
   // SDL_EVENT_QUIT is handled by SDL callbacks in SDL_AppEvent
-  if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
+  if (event->type == SDL_EVENT_KEY_DOWN && (!event->key.repeat || event->key.scancode == keys::erase)) {
     // Possibly meaningful event. Store it and process it later
     std::lock_guard lock(events_mutex_);
     events_queue_.push_back(*event);
+  } else if (event->type == SDL_EVENT_TEXT_INPUT && event->text.text != nullptr) {
+    std::lock_guard lock(events_mutex_);
+    text_queue_ += event->text.text;
   }
 }
 
@@ -199,7 +202,12 @@ TickInput Game::compile_events() {
     std::lock_guard lock(events_mutex_);
     for (const auto& event : events_queue_) {
       // Redundant check. Left in case more event types are added in the future (e.g. joystick)
-      if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+      if (event.type == SDL_EVENT_KEY_DOWN) {
+        if (event.key.repeat) {
+          // Only the erase key repeats
+          menu_input_.erase = menu_input_.erase || event.key.scancode == keys::erase;
+          continue;
+        }
         switch (event.key.scancode) {
           case keys::menu_toggle:
             // When ESC is pressed, the game is paused / unpaused
@@ -234,6 +242,9 @@ TickInput Game::compile_events() {
           case keys::p2_right:
             menu_input_.right = true;
             break;
+          case keys::erase:
+            menu_input_.erase = true;
+            break;
           default:
             break;
         }
@@ -241,6 +252,8 @@ TickInput Game::compile_events() {
     }
     // Clear the event queue for the next update
     events_queue_.clear();
+    menu_input_.text += text_queue_;
+    text_queue_.clear();
   }
 
   // Forget about events and just grab a snapshot of the current keyboard state
@@ -445,6 +458,34 @@ void Game::record_network_tick(const std::uint64_t now) {
   }
 }
 
+void Game::start_network_game(const net::NetConfig& config) {
+  if (config.role == net::NetConfig::Role::Host) {
+    const net::MatchSetup setup {
+      .seed = std::random_device{}(),
+      .input_delay = config.input_delay,
+      .settings = selected_settings(),
+      .host_side = config.host_side,
+    };
+    connection_ = net::Connection::host(config.port, setup);
+    host_address_.clear();
+    if (const auto ip = net::find_local_address()) {
+      host_address_ = net::PeerAddress {.ip = *ip, .port = connection_->local_port()}.to_string();
+      SDL_Log("Hosting a network game at %s", host_address_.c_str());
+    } else {
+      SDL_Log("Hosting a network game on UDP port %u (local address not found)", connection_->local_port());
+    }
+  } else {
+    connection_ = net::Connection::join(config.address, config.port);
+    SDL_Log("Joining the network game at %s:%u", config.address.c_str(), config.port);
+  }
+  // Wait for the other machine
+  pause_ = false;
+  frame_counter_ = 0;
+  state_ = GameState::NetworkWaiting;
+  // The options menu has the row to leave, and the guest can't change the host's settings
+  options_view_->set_network(true, !connection_->is_host());
+}
+
 void Game::start_network_match() {
   const net::MatchSetup& setup = connection_->setup();
   match_number_ = 0;
@@ -502,8 +543,154 @@ void Game::leave_network_game() {
   option_menu_select_ = OptionMenuSelection::Speed;
   target_frame_duration_ = ns_per_second / target_fps_;
   frame_counter_ = 0;
-  state_ = GameState::Intro;
-  intro_view_->start();
+  // Back to where it was started from
+  if (network_from_menu_) {
+    enter_network_menu();
+  } else {
+    state_ = GameState::Intro;
+    intro_view_->start();
+  }
+}
+
+void Game::enter_network_menu() {
+  state_ = GameState::NetworkMenu;
+  // The main menu is drawn below, already shown in full, with its network row selected
+  menu_view_->start();
+  menu_state_ = MenuState::Menu;
+  player_selection_ = MenuPlayerSelection::Network;
+  menu_view_->change_selection(player_selection_);
+  frame_counter_ = view::MenuView::start_frames + 1;
+  network_menu_error_.reset();
+}
+
+std::vector<NetworkMenuSelection> Game::network_menu_rows() const {
+  if (network_role_select_ == NetworkRoleSelection::Host) {
+    return {NetworkMenuSelection::Role, NetworkMenuSelection::Side, NetworkMenuSelection::Start};
+  }
+  return {NetworkMenuSelection::Role, NetworkMenuSelection::Address, NetworkMenuSelection::Start};
+}
+
+void Game::network_menu_state(const TickInput& tick) {
+  menu_view_->render(frame_counter_);
+
+  // A game that couldn't start: the message stays until Enter (or Esc)
+  if (network_menu_error_) {
+    set_text_input(false);
+    network_menu_view_->render();
+    message_view_->render({*network_menu_error_, txt::str_net_back});
+    if (menu_input_.enter || tick.pause_toggle) {
+      network_menu_error_.reset();
+    }
+    return;
+  }
+  // Esc goes back to the main menu
+  if (tick.pause_toggle) {
+    set_text_input(false);
+    state_ = GameState::Menu;
+    sdl_sys_.get_sound()->pi();
+    return;
+  }
+
+  // Up/down moves to another row (cycling around), among the rows of the chosen role
+  const std::vector<NetworkMenuSelection> rows = network_menu_rows();
+  const int row_delta = static_cast<int>(menu_input_.down) - static_cast<int>(menu_input_.up);
+  if (row_delta != 0) {
+    const auto row = std::ranges::find(rows, network_menu_select_);
+    const auto count = static_cast<int>(rows.size());
+    const int index = row == rows.end() ? 0 : static_cast<int>(row - rows.begin());
+    network_menu_select_ = rows[static_cast<std::size_t>(((index + row_delta) % count + count) % count)];
+  }
+
+  // Left/right changes the value of the selected row (without cycling)
+  const int value_delta = static_cast<int>(menu_input_.right) - static_cast<int>(menu_input_.left);
+  if (value_delta != 0) {
+    switch (network_menu_select_) {
+    case NetworkMenuSelection::Role:
+      network_role_select_ = step_option(network_role_select_, value_delta);
+      break;
+    case NetworkMenuSelection::Side:
+      side_opt_select_ = step_option(side_opt_select_, value_delta);
+      break;
+    case NetworkMenuSelection::Address:
+    case NetworkMenuSelection::Start:
+      break;
+    }
+  }
+
+  // Typing the address
+  const bool editing = network_role_select_ == NetworkRoleSelection::Join &&
+                       network_menu_select_ == NetworkMenuSelection::Address;
+  set_text_input(editing);
+  if (editing) {
+    if (menu_input_.erase && !address_text_.empty()) {
+      address_text_.pop_back();
+    }
+    for (const char c : menu_input_.text) {
+      if (is_address_char(c) && address_text_.size() < max_address_length) {
+        address_text_.push_back(c);
+      }
+    }
+  }
+
+  network_menu_view_->set_role(network_role_select_);
+  network_menu_view_->select_row(network_menu_select_);
+  network_menu_view_->select_side(side_opt_select_);
+  network_menu_view_->set_address(address_text_, editing);
+  network_menu_view_->render();
+
+  // Enter on the start row, or after typing the address, starts the game
+  if (menu_input_.enter &&
+      (network_menu_select_ == NetworkMenuSelection::Start || network_menu_select_ == NetworkMenuSelection::Address)) {
+    start_network_game_from_menu();
+  }
+}
+
+void Game::start_network_game_from_menu() {
+  net::NetConfig config;
+  const bool host = network_role_select_ == NetworkRoleSelection::Host;
+  if (host) {
+    config.role = net::NetConfig::Role::Host;
+    config.port = net::default_port;
+    // No input delay: rollback hides the latency. It may be chosen from the ping in the future.
+    config.input_delay = 0;
+    config.host_side = side_opt_select_ == SideSelection::Left ? FieldSide::Left : FieldSide::Right;
+  } else {
+    const auto address = net::parse_peer_address(address_text_, net::default_port);
+    if (!address) {
+      network_menu_error_ = txt::str_net_bad_address;
+      return;
+    }
+    config.role = net::NetConfig::Role::Guest;
+    const auto& ip = address->ip;
+    config.address = std::format("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+    config.port = address->port;
+  }
+  try {
+    start_network_game(config);
+  } catch (const std::exception& error) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The network game could not start: %s", error.what());
+    connection_.reset();
+    network_menu_error_ = host ? txt::str_net_host_failed : txt::str_net_join_failed;
+    return;
+  }
+  set_text_input(false);
+  network_from_menu_ = true;
+  sdl_sys_.get_sound()->pikachu();
+}
+
+void Game::set_text_input(const bool on) {
+  if (on == text_input_on_) {
+    return;
+  }
+  const bool done = on ? SDL_StartTextInput(sdl_sys_.get_window()) : SDL_StopTextInput(sdl_sys_.get_window());
+  if (!done) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Failed to turn the text input %s: %s", on ? "on" : "off",
+                SDL_GetError());
+  }
+  text_input_on_ = on;
+  // Nothing typed before this counts
+  std::lock_guard lock(events_mutex_);
+  text_queue_.clear();
 }
 
 void Game::network_waiting_state(const TickInput& tick) {
@@ -598,8 +785,13 @@ void Game::network_notice_state() {
   if (SDL_GetTicks() >= notice_end_ms_ || menu_input_.enter) {
     network_notice_.reset();
     frame_counter_ = 0;
-    state_ = GameState::Intro;
-    intro_view_->start();
+    // Back to where the network game was started from
+    if (network_from_menu_) {
+      enter_network_menu();
+    } else {
+      state_ = GameState::Intro;
+      intro_view_->start();
+    }
   }
 }
 
@@ -717,16 +909,25 @@ void Game::menu_state() {
       return;
     }
 
-    // Process input to update the game mode selection
-    if (player_selection_ == MenuPlayerSelection::SinglePlayer && menu_input_.down) {
-      player_selection_ = MenuPlayerSelection::MultiPlayer;
-      menu_view_->change_selection(player_selection_);
-      sdl_sys_.get_sound()->pi();
+    // Process input to update the game mode selection (without cycling)
+    if (const int delta = static_cast<int>(menu_input_.down) - static_cast<int>(menu_input_.up); delta != 0) {
+      constexpr int modes = std::to_underlying(MenuPlayerSelection::Network) + 1;
+      const auto selection = static_cast<MenuPlayerSelection>(
+        std::clamp(std::to_underlying(player_selection_) + delta, 0, modes - 1));
+      if (selection != player_selection_) {
+        player_selection_ = selection;
+        menu_view_->change_selection(player_selection_);
+        sdl_sys_.get_sound()->pi();
+      }
     }
-    else if (player_selection_ == MenuPlayerSelection::MultiPlayer && menu_input_.up) {
-      player_selection_ = MenuPlayerSelection::SinglePlayer;
-      menu_view_->change_selection(player_selection_);
+
+    // The network game has its own menu
+    if (menu_input_.enter && player_selection_ == MenuPlayerSelection::Network) {
+      network_menu_select_ = NetworkMenuSelection::Role;
+      state_ = GameState::NetworkMenu;
+      network_menu_error_.reset();
       sdl_sys_.get_sound()->pi();
+      return;
     }
 
     // Process input to check if the game must start
@@ -764,7 +965,7 @@ void Game::menu_state() {
 
 void Game::menu_options_state() {
   if (!paused() || state_ == GameState::Intro || state_ == GameState::NetworkWaiting ||
-      state_ == GameState::NetworkNotice) {
+      state_ == GameState::NetworkNotice || state_ == GameState::NetworkMenu) {
     return;
   }
   // In a network game, the host chooses the speed and points; the guest only sees them

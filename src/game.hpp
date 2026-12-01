@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "game_state.hpp"
 #include "pikaball/input.hpp"
@@ -14,6 +15,7 @@
 #include "view/options_view.hpp"
 #include "view/stats_view.hpp"
 #include "view/message_view.hpp"
+#include "view/network_menu_view.hpp"
 #include "sdl_system.hpp"
 
 #include <pikaball/controller/player_controller.hpp>
@@ -78,6 +80,7 @@ private:
   std::unique_ptr<view::OptionsView> options_view_ {nullptr};
   std::unique_ptr<view::StatsView> stats_view_ {nullptr};
   std::unique_ptr<view::MessageView> message_view_ {nullptr};
+  std::unique_ptr<view::NetworkMenuView> network_menu_view_ {nullptr};
 
   // Frame rate management
   unsigned int target_fps_ {25}; // Possible speeds are 20 / 25 / 30 fps
@@ -106,9 +109,25 @@ private:
   // Points to win, from the points option
   int win_score_ {15};
 
+  // Network menu state data
+  NetworkMenuSelection network_menu_select_ {NetworkMenuSelection::Role};
+  NetworkRoleSelection network_role_select_ {NetworkRoleSelection::Host};
+  SideSelection side_opt_select_ {SideSelection::Left};
+  // The host's address typed by the guest (kept for the next time)
+  std::string address_text_;
+  // Why the last network game couldn't start from the network menu (shown over it until Enter)
+  std::optional<std::string> network_menu_error_;
+  // The network game was started from the network menu: leaving it goes back there (not to the intro)
+  bool network_from_menu_ {false};
+  // The text input (typing the address) is on
+  bool text_input_on_ {false};
+
   // A mutex to block the event handler while compiling / processing events
   std::mutex events_mutex_;
   std::vector<SDL_Event> events_queue_;
+  // Text typed since the last step (only while the text input is on). Copied from the events: their text doesn't
+  // last until the step.
+  std::string text_queue_;
 
   // Inputs
   // Local menu navigation (not synchronized in network games)
@@ -226,6 +245,13 @@ private:
    */
   void record_network_tick(std::uint64_t now);
 
+  /**
+   * Host or join a network game, and wait for the other machine
+   * @param config How to start it
+   * @throws std::system_error if the socket can't be opened (e.g. the port is in use)
+   */
+  void start_network_game(const net::NetConfig& config);
+
   /** Start the first network match with the match setup of the connection */
   void start_network_match();
   /**
@@ -243,6 +269,19 @@ private:
    * Esc (the tick's pause toggle) leaves the network game.
    */
   void network_waiting_state(const TickInput& tick);
+  /**
+   * The network menu: choose to host or join, and their options. Esc goes back to the main menu.
+   * @param tick This frame's input (Esc is its pause toggle)
+   */
+  void network_menu_state(const TickInput& tick);
+  /** Start the network game chosen in the network menu (or show why it can't) */
+  void start_network_game_from_menu();
+  /** @return The rows of the network menu shown for the chosen role, in order */
+  [[nodiscard]] std::vector<NetworkMenuSelection> network_menu_rows() const;
+  /** Go to the network menu, over the main menu */
+  void enter_network_menu();
+  /** Turn the text input on or off (an on-screen keyboard may come with it) */
+  void set_text_input(bool on);
   /** After a network match: show the result, and start the rematch once both players asked for it */
   void network_rematch_state();
   /** After the other machine left: show why, then go back to the intro */

@@ -147,6 +147,18 @@ TEST_CASE("UdpTransport: wait_for_data blocks until a datagram arrives, or the t
   CHECK(receiver.wait_for_data(milliseconds(1000)));
 }
 
+TEST_CASE("parse_peer_address: typed addresses") {
+  CHECK(parse_peer_address("192.168.1.10", 7777) == PeerAddress {.ip = {192, 168, 1, 10}, .port = 7777});
+  CHECK(parse_peer_address("10.0.0.255:65535", 7777) == PeerAddress {.ip = {10, 0, 0, 255}, .port = 65535});
+  CHECK(parse_peer_address("0.0.0.0:1", 7777) == PeerAddress {.ip = {0, 0, 0, 0}, .port = 1});
+  for (const char* text : {"", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1..2.3", "1.2.3.4.", ".1.2.3", "1.2.3.4:",
+                           "1.2.3.4:0", "1.2.3.4:65536", "1.2.3.4:1:2", "1.2.3.0004", "a.b.c.d", "1.2.3.-4",
+                           ":7777", "1.2.3.4:+1"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_peer_address(text, 7777));
+  }
+}
+
 TEST_CASE("find_local_address: a usable address, or nothing") {
   // Depends on the machine's network: it can only check that the address isn't a placeholder
   const auto ip = find_local_address();

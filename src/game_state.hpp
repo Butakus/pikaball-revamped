@@ -11,6 +11,7 @@ enum class GameState {
   NetworkWaiting,  // Network game: waiting for the other machine before the match starts
   NetworkRematch,  // Network game: after a match, waiting for both players to ask for a rematch
   NetworkNotice,   // Network game over: a message (the other machine left), then the intro
+  NetworkMenu,     // Menu of the network game: host or join, and their options
 };
 
 /** Menu sub-states */
@@ -23,6 +24,7 @@ enum class MenuState {
 enum class MenuPlayerSelection {
   SinglePlayer,
   MultiPlayer,
+  Network,
 };
 
 /*
@@ -63,6 +65,26 @@ enum class OnOffSelection {
   Off = 1,
 };
 template <> inline constexpr int option_count<OnOffSelection> = 2;
+
+/** Rows of the network menu. Some are only shown to the host or to the guest. */
+enum class NetworkMenuSelection {
+  Role = 0,
+  Address = 1,  // Join only
+  Side = 2,     // Host only
+  Start = 3,
+};
+
+enum class NetworkRoleSelection {
+  Host = 0,
+  Join = 1,
+};
+template <> inline constexpr int option_count<NetworkRoleSelection> = 2;
+
+enum class SideSelection {
+  Left = 0,
+  Right = 1,
+};
+template <> inline constexpr int option_count<SideSelection> = 2;
 
 } // namespace pika
 

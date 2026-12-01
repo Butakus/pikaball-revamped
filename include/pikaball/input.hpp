@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace pika {
 
@@ -14,6 +15,9 @@ struct MenuInput {
   bool enter_left = false;
   bool enter_right = false;
   bool enter = false;  // Will be true if any of the other two are true
+  // Text typed while the text input is on (an address in the network menu), and Backspace
+  std::string text;
+  bool erase = false;
 };
 
 enum class DirX {

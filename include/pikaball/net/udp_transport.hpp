@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pika::net {
@@ -22,6 +23,14 @@ struct PeerAddress {
   /** @return "a.b.c.d:port", for logging */
   [[nodiscard]] std::string to_string() const;
 };
+
+/**
+ * Read an address typed by a player: "a.b.c.d" or "a.b.c.d:port" (IPv4 only, no host names).
+ * @param text The typed address
+ * @param default_port The port when the text has none
+ * @return The address, or nothing if the text isn't one (each number 0-255, the port 1-65535)
+ */
+std::optional<PeerAddress> parse_peer_address(std::string_view text, std::uint16_t default_port);
 
 /**
  * Find this machine's IPv4 address on the local network, to show it to the players (a host listens on all of its

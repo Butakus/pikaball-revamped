@@ -1,6 +1,10 @@
 #ifndef PIKA_MENU_VIEW_HPP
 #define PIKA_MENU_VIEW_HPP
 
+#include <array>
+#include <cstddef>
+#include <utility>
+
 #include "view.hpp"
 #include "game_state.hpp"
 #include "sprites.hpp"
@@ -222,13 +226,18 @@ private:
   }
 
   /**
-   * Render 1P/2P selection messages
+   * Render the game mode messages (1P / 2P / network), the selected one bigger
    * @param frame_counter The current frame counter (used for animations)
    */
   void render_player_selection_msg(const unsigned int frame_counter) {
     if (frame_counter < start_frames) {
       return;
     }
+    // One per MenuPlayerSelection, in its order
+    static constexpr std::array sprites {&sprite::msg_player_1, &sprite::msg_player_2, &sprite::msg_network_game};
+    // The rows fit between the title and the copyright message (also with the selected one at its biggest)
+    constexpr int first_row_y = 176;
+    constexpr int row_space = 28;
     constexpr int sprite_width = static_cast<int>(sprite::msg_player_1.w);
     constexpr int sprite_height = static_cast<int>(sprite::msg_player_1.h);
 
@@ -236,36 +245,26 @@ private:
       selection_size_++;
     }
 
-    SDL_FRect f_dst;
-    SDL_Rect p1_dst {
-      .x = screen_h_width - sprite_width / 2,
-      .y = 184,
-      .w = sprite_width,
-      .h = sprite_height,
-    };
-    SDL_Rect p2_dst {
-      .x = screen_h_width - sprite_width / 2,
-      .y = 184 + 30,
-      .w = sprite_width,
-      .h = sprite_height,
-    };
-    // Adjust the size of the selected option
-    // Take references to the Rect of the current selection
-    auto &[sel_x, sel_y, sel_w, sel_h] =
-      (selection_ == MenuPlayerSelection::MultiPlayer) ? p2_dst : p1_dst;
-    const int h_width_increment = static_cast<int>(selection_size_) + 2;
-    const int h_height_increment = static_cast<int>(selection_size_);
-    sel_x -= h_width_increment;
-    sel_y -= h_height_increment;
-    sel_w += 2 * h_width_increment;
-    sel_h += 2 * h_height_increment;
-
-    SDL_RectToFRect(&p1_dst, &f_dst);
-    SDL_RenderTexture(
-      renderer_, sprite_sheet_, &sprite::msg_player_1, &f_dst);
-    SDL_RectToFRect(&p2_dst, &f_dst);
-    SDL_RenderTexture(
-      renderer_, sprite_sheet_, &sprite::msg_player_2, &f_dst);
+    for (std::size_t row = 0; row < sprites.size(); ++row) {
+      SDL_Rect dst {
+        .x = screen_h_width - sprite_width / 2,
+        .y = first_row_y + static_cast<int>(row) * row_space,
+        .w = sprite_width,
+        .h = sprite_height,
+      };
+      // Adjust the size of the selected option
+      if (row == static_cast<std::size_t>(std::to_underlying(selection_))) {
+        const int h_width_increment = static_cast<int>(selection_size_) + 2;
+        const int h_height_increment = static_cast<int>(selection_size_);
+        dst.x -= h_width_increment;
+        dst.y -= h_height_increment;
+        dst.w += 2 * h_width_increment;
+        dst.h += 2 * h_height_increment;
+      }
+      SDL_FRect f_dst;
+      SDL_RectToFRect(&dst, &f_dst);
+      SDL_RenderTexture(renderer_, sprite_sheet_, sprites[row], &f_dst);
+    }
   }
 
   /**

@@ -41,6 +41,8 @@ enum class MessageType : std::uint8_t {
  * 2 is too laggy to play, so the latency beyond it is left to rollback.
  */
 constexpr std::uint8_t max_input_delay {1};
+// UDP port of games hosted from the menu (and of a typed address without a port)
+constexpr std::uint16_t default_port {7777};
 
 /** Everything both machines must agree on before the first frame. Chosen by the host. */
 struct MatchSetup {

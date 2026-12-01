@@ -46,6 +46,19 @@ static constexpr char str_net_rematch_waiting [] = "Esperando al rival";
 static constexpr char str_net_peer_wants_rematch [] = "El rival pide revancha";
 static constexpr char str_net_options [] = "Esc: opciones";
 static constexpr char str_net_leave [] = "Esc: salir";
+// Network menu
+static constexpr char str_net_menu [] = "En red";
+static constexpr char str_net_role [] = "Partida";
+static constexpr char str_net_host [] = "Crear";
+static constexpr char str_net_join [] = "Unirse";
+static constexpr char str_net_side [] = "Lado";
+static constexpr char str_net_left [] = "Izquierda";
+static constexpr char str_net_right [] = "Derecha";
+static constexpr char str_net_start [] = "Empezar";
+static constexpr char str_net_bad_address [] = "Direccion no valida";
+static constexpr char str_net_host_failed [] = "No se pudo crear";
+static constexpr char str_net_join_failed [] = "No se pudo conectar";
+static constexpr char str_net_back [] = "Enter: volver";
 
 
 } // namespace pika::txt

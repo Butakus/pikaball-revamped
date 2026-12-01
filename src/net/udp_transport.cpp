@@ -1,5 +1,6 @@
 #include <pikaball/net/udp_transport.hpp>
 
+#include <charconv>
 #include <system_error>
 
 #include <asio/io_context.hpp>
@@ -22,7 +23,47 @@ udp::endpoint to_endpoint(const PeerAddress& peer) {
   return {asio::ip::address_v4(peer.ip), peer.port};
 }
 
+/** @return The number in the text, if it's only digits (at most max_digits) and at most max */
+std::optional<unsigned int> parse_number(const std::string_view text, const std::size_t max_digits,
+                                         const unsigned int max) {
+  if (text.empty() || text.size() > max_digits) {
+    return std::nullopt;
+  }
+  unsigned int value {0};
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc {} || end != text.data() + text.size() || value > max) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 } // namespace
+
+std::optional<PeerAddress> parse_peer_address(std::string_view text, const std::uint16_t default_port) {
+  PeerAddress address {.port = default_port};
+  if (const auto colon = text.find(':'); colon != std::string_view::npos) {
+    const auto port = parse_number(text.substr(colon + 1), 5, 65535);
+    if (!port || *port == 0) {
+      return std::nullopt;
+    }
+    address.port = static_cast<std::uint16_t>(*port);
+    text = text.substr(0, colon);
+  }
+  for (std::size_t i = 0; i < address.ip.size(); ++i) {
+    // The last number ends the text, the others end at a dot
+    const auto dot = text.find('.');
+    if ((i + 1 < address.ip.size()) == (dot == std::string_view::npos)) {
+      return std::nullopt;
+    }
+    const auto number = parse_number(text.substr(0, dot), 3, 255);
+    if (!number) {
+      return std::nullopt;
+    }
+    address.ip[i] = static_cast<std::uint8_t>(*number);
+    text = dot == std::string_view::npos ? std::string_view {} : text.substr(dot + 1);
+  }
+  return address;
+}
 
 std::string PeerAddress::to_string() const {
   return to_endpoint(*this).address().to_string() + ":" + std::to_string(port);

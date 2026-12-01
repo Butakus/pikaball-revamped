@@ -127,6 +127,54 @@ public:
   void render_values() override {}
 };
 
+/** An option whose value is a text typed by the player (e.g. an address) */
+class OptionItemText final : public OptionItem {
+public:
+  using OptionItem::OptionItem;
+
+  void select_opt_value(int) override {}
+
+  /**
+   * Set the text shown as the value
+   * @param text The text
+   * @param editing True if the player is typing it: a cursor is shown after it
+   */
+  void set_text(const std::string& text, const bool editing) {
+    text_ = editing ? text + "_" : text;
+  }
+
+  /** Render the text. Called every frame, so it must not throw: if the text can't be rendered, it's skipped. */
+  void render_values() override {
+    if (text_ != rendered_text_) {
+      rendered_text_ = text_;
+      value_texture_.reset();
+      if (!text_.empty()) {
+        value_texture_ = render_text_texture(renderer_, text_font_, text_);
+      }
+    }
+    if (!value_texture_) {
+      return;
+    }
+    // Like the values of a list: scaled to value_h (from 40 pixels of initial height)
+    constexpr int value_h = 15;
+    const int value_w = value_texture_->w * value_h / 40;
+    const SDL_FRect value_dst {
+      .x = static_cast<float>(screen_h_width - value_w / 2),
+      .y = static_cast<float>(y_position_ + 30),
+      .w = static_cast<float>(value_w),
+      .h = value_h,
+    };
+    SDL_SetTextureAlphaMod(value_texture_.get(), alpha());
+    SDL_RenderTexture(renderer_, value_texture_.get(), nullptr, &value_dst);
+  }
+
+private:
+  std::string text_;
+  // The text of the value texture
+  std::string rendered_text_;
+  SDL_Texture_ptr value_texture_ {nullptr, SDL_DestroyTexture};
+};
+
 class OptionItemList final : public OptionItem {
 public:
   ~OptionItemList() override = default;

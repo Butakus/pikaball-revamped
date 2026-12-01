@@ -544,6 +544,12 @@ constexpr SDL_FRect msg_player_2 {
   .h = 20
 };
 
+constexpr SDL_FRect msg_network_game {
+  .x = 108,
+  .y = 180,
+  .w = 120,
+  .h = 20
+};
 
 /** Messages **/
 constexpr SDL_FRect msg_pikachu_volleyball {
