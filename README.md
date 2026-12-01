@@ -45,6 +45,8 @@ You can launch the game by clicking on the icon, or by running this in the termi
 - Classic Pikachu Volleyball gameplay
 - Keyboard controls for player input
 - AI opponent for single-player mode
+- Network play against another computer (**En red** in the main menu): one player creates the game, the other joins
+  it with the address shown on the host's screen. See [docs/NETWORKING.md](docs/NETWORKING.md).
 - Original sound effects and music
 - Murcia LAN Party 2009 custom sprites (plus some new ones)
 - Cross-platform support (Windows, Linux)
