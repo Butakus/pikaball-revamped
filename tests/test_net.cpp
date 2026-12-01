@@ -64,6 +64,18 @@ TEST_CASE("Protocol: invalid datagrams are rejected") {
   }
 }
 
+TEST_CASE("Protocol: Ping and Pong messages round-trip") {
+  const auto ping = encode_ping(MessageType::Ping, 0xCAFEBABE);
+  CHECK(ping.size() == 6);
+  CHECK(decode_type(ping) == MessageType::Ping);
+  CHECK(decode_ping(ping, MessageType::Ping) == 0xCAFEBABE);
+  // A Ping is not a Pong
+  CHECK_FALSE(decode_ping(ping, MessageType::Pong));
+  CHECK(decode_ping(encode_ping(MessageType::Pong, 7), MessageType::Pong) == 7);
+  // Truncated
+  CHECK_FALSE(decode_ping(std::span(ping).first(5), MessageType::Ping));
+}
+
 namespace {
 
 /**
@@ -74,7 +86,7 @@ template <typename Done>
 bool run_until(std::uint64_t& now_ms, const std::vector<Connection*>& connections, Done done) {
   for (int round = 0; round < 100; ++round) {
     for (Connection* connection : connections) {
-      connection->update(now_ms);
+      connection->update(std::chrono::milliseconds(now_ms));
     }
     if (done()) {
       return true;
@@ -164,16 +176,45 @@ TEST_CASE("Connection: handshake over loopback UDP") {
   CHECK(host.local_side() == FieldSide::Right);
   CHECK(guest.local_side() == FieldSide::Left);
 
-  SUBCASE("the keep-alive holds the connection") {
+  SUBCASE("no ping before the first Pong") {
+    Connection other_guest = Connection::join("127.0.0.1", host.local_port());
+    CHECK_FALSE(other_guest.ping());
+  }
+
+  SUBCASE("the keep-alive Pings hold the connection") {
     // 10 s of rounds, longer than the timeout
     for (int round = 0; round < 200; ++round) {
-      guest.update(now_ms);
-      host.update(now_ms);
+      guest.update(std::chrono::milliseconds(now_ms));
+      host.update(std::chrono::milliseconds(now_ms));
       now_ms += 50;
       std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
     CHECK(connected(host));
     CHECK(connected(guest));
+  }
+
+  SUBCASE("both sides measure the ping") {
+    // Real time from here (continuing the fake clock): the round trips over loopback are well under a millisecond
+    const auto start = std::chrono::steady_clock::now();
+    const auto now = [&] {
+      return std::chrono::nanoseconds(std::chrono::milliseconds(now_ms)) + (std::chrono::steady_clock::now() - start);
+    };
+    // The handshake above already measured some round trips with the fake clock (rounds of 50 ms).
+    // With real time, and the datagrams read every 0.1 ms (like a game that listens while it sleeps), the real
+    // ones replace them in the median: a Ping every 250 ms, so within about 1 s (at most 3 s).
+    const auto fast = [](const Connection& connection) {
+      return connection.ping() && *connection.ping() < std::chrono::milliseconds(20);
+    };
+    while (!(fast(host) && fast(guest)) && std::chrono::steady_clock::now() - start < std::chrono::seconds(3)) {
+      guest.send_ping(now());
+      host.send_ping(now());
+      guest.update(now());
+      host.update(now());
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    CHECK(fast(host));
+    CHECK(fast(guest));
+    MESSAGE("Loopback ping: " << std::chrono::duration<double, std::micro>(*host.ping()).count() << " us");
   }
 
   SUBCASE("a Ready message from the guest is kept for the host") {
@@ -205,13 +246,13 @@ TEST_CASE("Connection: handshake over loopback UDP") {
   SUBCASE("silence: both sides time out") {
     // Let any datagram still in flight arrive, without advancing the clock
     for (int i = 0; i < 5; ++i) {
-      guest.update(now_ms);
-      host.update(now_ms);
+      guest.update(std::chrono::milliseconds(now_ms));
+      host.update(std::chrono::milliseconds(now_ms));
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     now_ms += 6000;
-    host.update(now_ms);
-    guest.update(now_ms);
+    host.update(std::chrono::milliseconds(now_ms));
+    guest.update(std::chrono::milliseconds(now_ms));
     CHECK(host.state() == ConnectionState::Waiting);
     CHECK(guest.state() == ConnectionState::Disconnected);
     CHECK(host.disconnect_reason() == DisconnectReason::TimedOut);
@@ -229,7 +270,7 @@ TEST_CASE("Connection: the host only accepts a guest that sends a valid Hello") 
   stranger.send(garbage);
   stranger.send(encode_message(MessageType::Bye));
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  host.update(now_ms);
+  host.update(std::chrono::milliseconds(now_ms));
   CHECK(host.state() == ConnectionState::Waiting);
 
   // The real guest still gets in
@@ -242,7 +283,7 @@ TEST_CASE("Connection: the host only accepts a guest that sends a valid Hello") 
   stranger.send(encode_message(MessageType::Hello));
   stranger.send(encode_message(MessageType::Bye));
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  host.update(now_ms);
+  host.update(std::chrono::milliseconds(now_ms));
   CHECK(connected(host));
   CHECK(host.peer_name() == guest_name);
 }

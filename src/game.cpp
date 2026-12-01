@@ -66,7 +66,7 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
     sdl_sys_.get_sprite_sheet(),
     sdl_sys_.get_font()
   );
-  fps_view_ = std::make_unique<view::FPSView>(
+  stats_view_ = std::make_unique<view::StatsView>(
     sdl_sys_.get_renderer(),
     sdl_sys_.get_sprite_sheet(),
     sdl_sys_.get_font()
@@ -174,7 +174,7 @@ void Game::step() {
   menu_input_ = {};
 
   // Estimate and display FPS
-  display_fps();
+  display_stats();
 
   SDL_RenderPresent(sdl_sys_.get_renderer());
 }
@@ -206,7 +206,7 @@ TickInput Game::compile_events() {
             tick.pause_toggle = true;
             break;
           case keys::fps_toggle:
-            enable_fps_ = !enable_fps_;
+            enable_stats_ = !enable_stats_;
             break;
           case keys::p1_hit:
           case keys::p1_hit_alt:
@@ -288,7 +288,7 @@ void Game::update_network() {
     return;
   }
   const net::ConnectionState previous_state = connection_->state();
-  connection_->update(SDL_GetTicks());
+  connection_->update(std::chrono::nanoseconds(SDL_GetTicksNS()));
   const net::ConnectionState state = connection_->state();
 
   if (state != previous_state) {
@@ -424,9 +424,11 @@ void Game::record_network_tick(const std::uint64_t now) {
     const double rate = normal_time > 0
       ? (stats.ticks - stats.slow_ticks) * static_cast<double>(ns_per_second) / static_cast<double>(normal_time)
       : 0.0;
-    SDL_Log("Network: %.1f ticks/s (+%u slow motion), waited %u of %u (total %.1f ms, max %.1f ms, %u long), "
-            "%llu rollbacks (%llu ticks again, up to %u predicted), %.2f ticks ahead (slowed %.1f ms), "
+    const auto ping = connection_->ping();
+    SDL_Log("Network: ping %.1f ms, %.1f ticks/s (+%u slow motion), waited %u of %u (total %.1f ms, max %.1f ms, "
+            "%u long), %llu rollbacks (%llu ticks again, up to %u predicted), %.2f ticks ahead (slowed %.1f ms), "
             "%u checks matched",
+      ping ? std::chrono::duration<double, std::milli>(*ping).count() : 0.0,
       rate, stats.slow_ticks, stats.waits, stats.ticks,
       static_cast<double>(stats.total_wait) / ns_per_ms, static_cast<double>(stats.max_wait) / ns_per_ms,
       stats.long_waits,
@@ -874,7 +876,7 @@ void Game::volley_state(const TickInput& tick) {
   }
 }
 
-void Game::display_fps() {
+void Game::display_stats() {
   // First, estimate the current FPS
   const std::uint64_t cur_frame_timestamp = SDL_GetTicksNS();
   const std::uint64_t frame_time = cur_frame_timestamp - last_frame_timestamp_;
@@ -882,9 +884,32 @@ void Game::display_fps() {
   last_frame_timestamp_ = cur_frame_timestamp;
   // SDL_Log("FPS: %.1f", current_fps_);
 
-  // Only display if enabled
-  if (enable_fps_) {
-    fps_view_->render(current_fps_);
+  // Only display if enabled. The ping only in a network game, once it's measured.
+  if (enable_stats_) {
+    stats_view_->render(current_fps_, connection_ ? connection_->ping() : std::nullopt);
+  }
+}
+
+void Game::sleep(const std::uint64_t duration) {
+  const std::uint64_t end = SDL_GetTicksNS() + duration;
+  if (connection_) {
+    // The Pong will come while this machine listens (on a LAN, well before the end of the sleep)
+    connection_->send_ping(std::chrono::nanoseconds(SDL_GetTicksNS()));
+  }
+  while (connection_) {
+    const std::uint64_t now = SDL_GetTicksNS();
+    if (now + precise_sleep_margin_ >= end) {
+      break;
+    }
+    if (!connection_->wait_for_datagram(std::chrono::nanoseconds(end - precise_sleep_margin_ - now))) {
+      break;  // Nothing came (or the wait failed): sleep the rest
+    }
+    // The guest may leave the network game here (the host left): connection_ is then empty
+    update_network();
+  }
+  const std::uint64_t now = SDL_GetTicksNS();
+  if (now < end) {
+    SDL_DelayPrecise(end - now);
   }
 }
 

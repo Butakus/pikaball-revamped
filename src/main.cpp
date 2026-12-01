@@ -156,11 +156,11 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
         game.step();
         const std::uint64_t elapsed = SDL_GetTicksNS() - start_time;
 
-        // Sleep for the rest of the frame.
+        // Sleep for the rest of the frame (in a network game, the game listens to the socket meanwhile).
         // Skip the sleep if the frame took longer than its duration.
         const std::uint64_t frame_duration = game.get_frame_duration();
         if (elapsed < frame_duration) {
-            SDL_DelayPrecise(frame_duration - elapsed);
+            game.sleep(frame_duration - elapsed);
         }
         return SDL_APP_CONTINUE;
     });

@@ -2,7 +2,9 @@
 #define PIKA_NET_CONNECTION_HPP
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <span>
 #include <string>
@@ -41,11 +43,18 @@ enum class DisconnectReason {
  *
  * Handshake: the guest sends Hello every hello interval until the host answers with a Welcome
  * holding the match setup. The host answers every Hello, so a lost Welcome is repaired by the next Hello.
- * Once connected, the guest keeps sending Hello at a slower pace, so both sides hear from each other
- * at least every keep-alive interval.
+ *
+ * Keep-alive: once connected, both machines send a Ping at least every keep-alive interval (update() does it if
+ * the game sent none), so both hear from each other even when no match is running.
  *
  * Disconnection: a Bye, or no message for the timeout.
  * The host then goes back to Waiting and accepts a new guest. The guest goes to Disconnected.
+ *
+ * Ping: once connected, both machines send a Ping every ping interval (send_ping()), and answer the other's Pings
+ * with a Pong as soon as they read them. The time from a Ping to its Pong is the round trip time. It's only
+ * accurate if both machines read the socket promptly: the game sends its Pings when it starts sleeping between
+ * frames, and listens to the socket while it sleeps (see Game::sleep()), so the Pong isn't left waiting while it
+ * draws a frame.
  */
 class Connection {
 public:
@@ -64,10 +73,24 @@ public:
   static Connection join(const std::string& address, std::uint16_t port);
 
   /**
-   * Send and receive pending messages, and check the timeout. Call it once per frame.
-   * @param now_ms Current time in milliseconds (any monotonic clock)
+   * Send and receive pending messages, and check the timeout. Call it at least once per frame,
+   * and whenever a datagram arrives (so Pings are answered at once).
+   * @param now Current time (any monotonic clock)
    */
-  void update(std::uint64_t now_ms);
+  void update(std::chrono::nanoseconds now);
+
+  /**
+   * Send a Ping, if connected and it's time for the next one (every ping interval). Call it right before listening
+   * to the socket for a while (e.g. the sleep between frames), so the Pong is read as soon as it arrives.
+   * @param now Current time (the same clock as update())
+   */
+  void send_ping(std::chrono::nanoseconds now);
+
+  /**
+   * @return The round trip time to the peer: the median of the last pings (a late one doesn't change it).
+   *         Nothing before the first Pong of this peer.
+   */
+  [[nodiscard]] std::optional<std::chrono::nanoseconds> ping() const;
 
   /**
    * Block until a datagram arrives, or until the timeout. Handle it with update().
@@ -107,20 +130,28 @@ public:
   [[nodiscard]] std::uint16_t local_port() const { return transport_.local_port(); }
 
 private:
-  // Pace of the guest's Hello while connecting, and once connected (keep-alive)
-  static constexpr std::uint64_t hello_interval_ms {100};
-  static constexpr std::uint64_t keep_alive_interval_ms {1000};
+  // Pace of the guest's Hello while connecting
+  static constexpr std::chrono::nanoseconds hello_interval {std::chrono::milliseconds {100}};
+  // Once connected, the longest time without sending a Ping (keep-alive)
+  static constexpr std::chrono::nanoseconds keep_alive_interval {std::chrono::seconds {1}};
   // Without any message from the peer for this long, it's gone
-  static constexpr std::uint64_t timeout_ms {5000};
+  static constexpr std::chrono::nanoseconds timeout {std::chrono::seconds {5}};
+  // Pace of the Pings, and the number of round trips kept for ping() (2 seconds)
+  static constexpr std::chrono::nanoseconds ping_interval {std::chrono::milliseconds {250}};
+  static constexpr std::size_t ping_samples {8};
 
   UdpTransport transport_;
   bool is_host_;
   MatchSetup setup_ {};
   ConnectionState state_;
   // Time of the last Hello sent by the guest. Empty until the first one.
-  std::optional<std::uint64_t> last_hello_ms_;
+  std::optional<std::chrono::nanoseconds> last_hello_;
   // Time of the last valid message from the peer
-  std::uint64_t last_received_ms_ {0};
+  std::chrono::nanoseconds last_received_ {0};
+  // Time of the last Ping sent. Empty until the first one (with this peer).
+  std::optional<std::chrono::nanoseconds> last_ping_;
+  // The last round trip times (the oldest first)
+  std::deque<std::chrono::nanoseconds> round_trips_;
   // Input messages waiting for take_input_messages()
   std::vector<std::vector<std::uint8_t>> input_messages_;
   // The peer's last Ready message
@@ -129,7 +160,9 @@ private:
 
   Connection(UdpTransport transport, bool is_host, const MatchSetup& setup);
 
-  void handle_datagram(const Datagram& datagram, std::uint64_t now_ms);
+  void handle_datagram(const Datagram& datagram, std::chrono::nanoseconds now);
+  /** Send a Ping if connected and none was sent for this long */
+  void send_ping_after(std::chrono::nanoseconds interval, std::chrono::nanoseconds now);
   /** Bye or timeout: the host waits for a new guest, the guest is done */
   void disconnect(DisconnectReason reason);
 };

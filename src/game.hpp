@@ -12,7 +12,7 @@
 #include "view/menu_view.hpp"
 #include "view/volley_view.hpp"
 #include "view/options_view.hpp"
-#include "view/fps_view.hpp"
+#include "view/stats_view.hpp"
 #include "view/message_view.hpp"
 #include "sdl_system.hpp"
 
@@ -56,6 +56,14 @@ public:
   [[nodiscard]] std::uint64_t get_frame_duration() const {
     return waiting_for_peer_ ? 0 : target_frame_duration_;
   }
+
+  /**
+   * Sleep until the next step. In a network game, it listens to the socket meanwhile, and handles each datagram
+   * as soon as it arrives: Pings are answered at once (so the ping is accurate), and inputs reach the match early.
+   * The last moments are a precise sleep, so the next step starts on time.
+   * @param duration Time to sleep, in nanoseconds
+   */
+  void sleep(std::uint64_t duration);
 private:
   SDLSystem sdl_sys_;
 
@@ -68,7 +76,7 @@ private:
   std::unique_ptr<view::MenuView> menu_view_ {nullptr};
   std::unique_ptr<view::VolleyView> volley_view_ {nullptr};
   std::unique_ptr<view::OptionsView> options_view_ {nullptr};
-  std::unique_ptr<view::FPSView> fps_view_ {nullptr};
+  std::unique_ptr<view::StatsView> stats_view_ {nullptr};
   std::unique_ptr<view::MessageView> message_view_ {nullptr};
 
   // Frame rate management
@@ -85,7 +93,7 @@ private:
   // Game state
   // Pause of the menu screen. In the VolleyGame state, the match holds the pause (see paused()).
   bool pause_ {false};
-  bool enable_fps_ {false};  // Flag to display FPS
+  bool enable_stats_ {false};  // Show the stats line (FPS, and the ping in a network game). F3 toggles it.
   unsigned int frame_counter_ {0};
   GameState state_ {GameState::Intro};
   // Menu state data
@@ -146,6 +154,9 @@ private:
   bool gave_up_waiting_ {false};
   // The matches of the two machines differ, and it was logged (once per match)
   bool state_mismatch_logged_ {false};
+  // While sleeping between frames, the socket is listened to until this long before the next step; the rest is
+  // a precise sleep (the socket wait may wake up late, on some systems)
+  constexpr static std::uint64_t precise_sleep_margin_ {ns_per_second / 500};
   // While waiting, the Input message is re-sent at this pace (in case the last ones were lost)
   constexpr static std::uint64_t network_resend_interval_ {ns_per_second / 400};
   // Time of the last Input message sent, in nanoseconds
@@ -266,8 +277,8 @@ private:
    * @param tick The input of this tick
    */
   void volley_state(const TickInput& tick);
-  /** Display the FPS */
-  void display_fps();
+  /** Measure the FPS, and show the stats line (FPS, and the ping in a network game) if enabled */
+  void display_stats();
 
   void change_game_speed(SpeedOptionSelection speed);
   void change_win_score(PointsOptionSelection win_points);

@@ -10,6 +10,7 @@ constexpr std::size_t header_size {2};
 constexpr std::size_t welcome_size {header_size + 4 + 4};
 constexpr std::size_t input_header_size {header_size + 1 + 4 + 4 + 1};
 constexpr std::size_t check_size {4 + 4};
+constexpr std::size_t ping_size {header_size + 4};
 constexpr std::size_t ready_size {header_size + 1 + 4 + 1 + 1};
 
 std::vector<std::uint8_t> make_header(const MessageType type) {
@@ -145,6 +146,8 @@ std::optional<MessageType> decode_type(const std::span<const std::uint8_t> datag
     case MessageType::Bye:
     case MessageType::Input:
     case MessageType::Ready:
+    case MessageType::Ping:
+    case MessageType::Pong:
       return type;
   }
   return std::nullopt;
@@ -219,6 +222,19 @@ std::optional<InputMessage> decode_input(const std::span<const std::uint8_t> dat
     };
   }
   return message;
+}
+
+std::vector<std::uint8_t> encode_ping(const MessageType type, const std::uint32_t time_us) {
+  std::vector<std::uint8_t> out = make_header(type);
+  write_u32(out, time_us);
+  return out;
+}
+
+std::optional<std::uint32_t> decode_ping(const std::span<const std::uint8_t> datagram, const MessageType type) {
+  if (decode_type(datagram) != type || datagram.size() != ping_size) {
+    return std::nullopt;
+  }
+  return read_u32(datagram, header_size);
 }
 
 std::vector<std::uint8_t> encode_ready(const ReadyMessage& message) {

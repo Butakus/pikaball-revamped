@@ -32,6 +32,8 @@ enum class MessageType : std::uint8_t {
   Bye = 3,      // Either way: leaving the game
   Input = 4,    // Either way: the sender's inputs that the receiver hasn't confirmed yet
   Ready = 5,    // Either way: after a match, the sender wants to play the next one (a rematch)
+  Ping = 6,     // Either way: asks for a Pong at once, to measure the round trip time (the ping)
+  Pong = 7,     // Either way: the answer to a Ping, with the Ping's time
 };
 
 /**
@@ -128,6 +130,16 @@ std::vector<std::uint8_t> encode_ready(const ReadyMessage& message);
 
 /** @return The ready message, or nothing if the datagram is not a valid Ready message */
 std::optional<ReadyMessage> decode_ready(std::span<const std::uint8_t> datagram);
+
+/**
+ * Ping or Pong message: a time of the machine that sent the Ping (any clock, in microseconds, wrapping around),
+ * echoed back by the Pong. Layout after the header: u32 time.
+ * @param type MessageType::Ping or MessageType::Pong
+ */
+std::vector<std::uint8_t> encode_ping(MessageType type, std::uint32_t time_us);
+
+/** @return The time of a Ping or Pong message (of the given type), or nothing if the datagram is not one */
+std::optional<std::uint32_t> decode_ping(std::span<const std::uint8_t> datagram, MessageType type);
 
 /** @param message At most max_inputs_per_message inputs */
 std::vector<std::uint8_t> encode_input(const InputMessage& message);
