@@ -131,14 +131,15 @@ private:
   std::optional<net::DisconnectReason> network_notice_;
   std::uint64_t notice_end_ms_ {0};
   constexpr static std::uint64_t notice_duration_ms_ {4000};
-  // Ticks a network match can run ahead of the other machine's input, with rollback (0: lockstep)
-  std::uint8_t max_prediction_ {0};
+  // Ticks a network match can run ahead of the other machine's input, predicting it (rollback). Beyond them, it
+  // waits for the input. 8 ticks (320 ms at medium speed) cover the lag spikes of a WiFi LAN.
+  constexpr static std::uint8_t max_prediction_ {8};
   // True if the last step couldn't run because the other machine's input hadn't arrived
   bool waiting_for_peer_ {false};
-  // Longest wait for the other machine's input inside one step, when the tick can't run without it (2 ms).
-  // See exchange_network_input().
+  // Longest wait for the other machine's input inside one step, when the tick can't run without it (2 ms):
+  // too many ticks predicted already. See exchange_network_input().
   constexpr static std::uint64_t max_peer_wait_in_step_ {ns_per_second / 500};
-  // With rollback, the wait for the other machine's input before predicting it (10 ms). It's part of the frame
+  // The wait for the other machine's input before predicting it (10 ms). It's part of the frame
   // time, so it isn't visible; on a good network the input arrives within it, and nothing is predicted.
   constexpr static std::uint64_t max_wait_before_predicting_ {ns_per_second / 100};
   // The last step gave up waiting for the other machine (the frame schedule starts again)
@@ -150,10 +151,12 @@ private:
   // Time of the last Input message sent, in nanoseconds
   std::uint64_t last_input_sent_ {0};
 
-  // Statistics of the waits for the other machine's input, logged every second
+  // Statistics of the network match, logged every second
   struct NetworkWaitStats {
     std::uint64_t period_start {0};  // Start of the logging period (ns)
     unsigned int ticks {0};          // Ticks simulated in the period
+    unsigned int slow_ticks {0};     // Of them, the ones in slow motion (after a point)
+    std::uint64_t slow_time {0};     // The frame time of the slow motion ticks (ns)
     unsigned int waits {0};          // Ticks that had to wait for the other machine
     std::uint64_t total_wait {0};    // Sum of the waits (ns)
     std::uint64_t max_wait {0};      // Longest wait (ns)

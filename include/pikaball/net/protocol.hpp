@@ -34,12 +34,17 @@ enum class MessageType : std::uint8_t {
   Ready = 5,    // Either way: after a match, the sender wants to play the next one (a rematch)
 };
 
+/**
+ * Largest input delay (ticks). Each tick of delay is a tick of input lag (40 ms at medium speed):
+ * 2 is too laggy to play, so the latency beyond it is left to rollback.
+ */
+constexpr std::uint8_t max_input_delay {1};
+
 /** Everything both machines must agree on before the first frame. Chosen by the host. */
 struct MatchSetup {
   std::uint32_t seed {0};        // Seed of the physics random numbers
-  std::uint8_t input_delay {2};  // Frames between reading a local input and applying it
-  std::uint8_t speed {0};        // Speed option (SpeedOptionSelection value)
-  std::uint8_t points {0};       // Winning score option (PointsOptionSelection value)
+  std::uint8_t input_delay {0};  // Frames between reading a local input and applying it (up to max_input_delay)
+  MatchSettings settings {};     // Settings at the start (then they come with the host's inputs)
   FieldSide host_side {FieldSide::Left};  // Where the host plays. The guest plays on the other side.
 
   bool operator==(const MatchSetup&) const = default;

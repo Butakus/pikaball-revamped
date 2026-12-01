@@ -17,7 +17,7 @@ TEST_CASE("Protocol: messages round-trip") {
   CHECK(decode_type(encode_message(MessageType::Hello)) == MessageType::Hello);
   CHECK(decode_type(encode_message(MessageType::Bye)) == MessageType::Bye);
 
-  const MatchSetup setup {.seed = 0xDEADBEEF, .input_delay = 3, .speed = 2, .points = 1, .host_side = FieldSide::Right};
+  const MatchSetup setup {.seed = 0xDEADBEEF, .input_delay = 1, .settings = {.speed = 2, .win_score = 7}, .host_side = FieldSide::Right};
   const auto welcome = encode_welcome(setup);
   CHECK(decode_type(welcome) == MessageType::Welcome);
   CHECK(decode_welcome(welcome) == setup);
@@ -49,6 +49,14 @@ TEST_CASE("Protocol: invalid datagrams are rejected") {
   }
   SUBCASE("invalid host side") {
     datagram.back() = 2;
+    CHECK_FALSE(decode_welcome(datagram));
+  }
+  SUBCASE("invalid settings") {
+    datagram[2 + 6] = 0;  // No points to win
+    CHECK_FALSE(decode_welcome(datagram));
+  }
+  SUBCASE("input delay over the limit") {
+    datagram[2 + 4] = max_input_delay + 1;
     CHECK_FALSE(decode_welcome(datagram));
   }
   SUBCASE("a Hello is not a Welcome") {
@@ -138,7 +146,7 @@ TEST_CASE("find_local_address: a usable address, or nothing") {
 }
 
 TEST_CASE("Connection: handshake over loopback UDP") {
-  const MatchSetup setup {.seed = 12345, .input_delay = 2, .speed = 1, .points = 2, .host_side = FieldSide::Right};
+  const MatchSetup setup {.seed = 12345, .input_delay = 1, .settings = {.speed = 1, .win_score = 15}, .host_side = FieldSide::Right};
   Connection host = Connection::host(0, setup);  // Any free port
   Connection guest = Connection::join("127.0.0.1", host.local_port());
   CHECK(host.is_host());
@@ -151,8 +159,7 @@ TEST_CASE("Connection: handshake over loopback UDP") {
   // The guest gets the host's setup, with the seed the host picked for this guest
   CHECK(guest.setup() == host.setup());
   CHECK(guest.setup().input_delay == setup.input_delay);
-  CHECK(guest.setup().speed == setup.speed);
-  CHECK(guest.setup().points == setup.points);
+  CHECK(guest.setup().settings == setup.settings);
   // The host plays where it chose, the guest on the other side
   CHECK(host.local_side() == FieldSide::Right);
   CHECK(guest.local_side() == FieldSide::Left);

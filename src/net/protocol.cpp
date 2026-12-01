@@ -83,8 +83,8 @@ std::vector<std::uint8_t> encode_welcome(const MatchSetup& setup) {
   std::vector<std::uint8_t> out = make_header(MessageType::Welcome);
   write_u32(out, setup.seed);
   out.push_back(setup.input_delay);
-  out.push_back(setup.speed);
-  out.push_back(setup.points);
+  out.push_back(setup.settings.speed);
+  out.push_back(setup.settings.win_score);
   out.push_back(setup.host_side == FieldSide::Left ? 0 : 1);
   return out;
 }
@@ -154,17 +154,21 @@ std::optional<MatchSetup> decode_welcome(const std::span<const std::uint8_t> dat
   if (decode_type(datagram) != MessageType::Welcome || datagram.size() != welcome_size) {
     return std::nullopt;
   }
+  const std::uint8_t input_delay = datagram[header_size + 4];
   const std::uint8_t host_side = datagram[header_size + 7];
-  if (host_side > 1) {
+  if (host_side > 1 || input_delay > max_input_delay) {
     return std::nullopt;
   }
-  return MatchSetup {
+  const MatchSetup setup {
     .seed = read_u32(datagram, header_size),
-    .input_delay = datagram[header_size + 4],
-    .speed = datagram[header_size + 5],
-    .points = datagram[header_size + 6],
+    .input_delay = input_delay,
+    .settings = {.speed = datagram[header_size + 5], .win_score = datagram[header_size + 6]},
     .host_side = host_side == 0 ? FieldSide::Left : FieldSide::Right,
   };
+  if (!valid_settings(setup.settings)) {
+    return std::nullopt;
+  }
+  return setup;
 }
 
 std::vector<std::uint8_t> encode_input(const InputMessage& message) {

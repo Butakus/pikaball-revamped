@@ -94,8 +94,7 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
       const net::MatchSetup setup {
         .seed = std::random_device{}(),
         .input_delay = net_config->input_delay,
-        .speed = static_cast<std::uint8_t>(std::to_underlying(speed_opt_select_)),
-        .points = static_cast<std::uint8_t>(std::to_underlying(points_opt_select_)),
+        .settings = selected_settings(),
         .host_side = net_config->host_side,
       };
       connection_ = net::Connection::host(net_config->port, setup);
@@ -108,10 +107,6 @@ Game::Game(const std::optional<net::NetConfig>& net_config) {
     } else {
       connection_ = net::Connection::join(net_config->address, net_config->port);
       SDL_Log("Joining the network game at %s:%u", net_config->address.c_str(), net_config->port);
-    }
-    max_prediction_ = net_config->max_prediction;
-    if (max_prediction_ > 0) {
-      SDL_Log("Rollback: up to %u ticks predicted", max_prediction_);
     }
     // Skip the intro and menu, and wait for the other machine
     state_ = GameState::NetworkWaiting;
@@ -300,8 +295,9 @@ void Game::update_network() {
     switch (state) {
     case net::ConnectionState::Connected: {
       const net::MatchSetup& setup = connection_->setup();
-      SDL_Log("Connected to %s. Match setup: seed %u, input delay %u, speed %u, points %u. Playing on the %s",
-        connection_->peer_name().c_str(), setup.seed, setup.input_delay, setup.speed, setup.points,
+      SDL_Log("Connected to %s. Match setup: seed %u, input delay %u, speed %u, %u points to win. Playing on the %s",
+        connection_->peer_name().c_str(), setup.seed, setup.input_delay, setup.settings.speed,
+        setup.settings.win_score,
         connection_->local_side() == FieldSide::Left ? "left" : "right");
       if (state_ == GameState::NetworkWaiting) {
         start_network_match();
@@ -359,9 +355,9 @@ bool Game::exchange_network_input(const TickInput& keyboard) {
 
   // Wait for the other machine's input of this tick, but only for a short time.
   // A short wait is part of the step, so main counts it in the frame time: the next frame starts on time.
-  // - With rollback, the tick can run with a prediction, but it waits a little first (max_wait_before_predicting_):
+  // - The tick can run with a prediction, but it waits a little first (max_wait_before_predicting_):
   //   on a good network the input arrives within that time, and nothing needs to be predicted.
-  // - When the tick can't run without the input (lockstep, or too many ticks predicted), the step gives up after
+  // - When the tick can't run without the input (max_prediction_ ticks predicted already), the step gives up after
   //   a short wait and main retries at once (to avoid freezing the window). The step that finally runs the tick
   //   starts the frame schedule again, a bit later: that keeps this machine in step with the other one,
   //   without running late frames in a burst.
@@ -423,21 +419,22 @@ void Game::record_network_tick(const std::uint64_t now) {
   const std::uint64_t elapsed = now - stats.period_start;
   if (elapsed >= ns_per_second) {
     constexpr double ns_per_ms = 1e6;
-    SDL_Log("Network: %.1f ticks/s, %u of %u ticks waited (total %.2f ms, max %.2f ms), %u long waits",
-      stats.ticks * static_cast<double>(ns_per_second) / static_cast<double>(elapsed),
-      stats.waits, stats.ticks,
+    // The tick rate without the slow motion ticks (after a point), which are slow on purpose
+    const std::uint64_t normal_time = elapsed > stats.slow_time ? elapsed - stats.slow_time : 0;
+    const double rate = normal_time > 0
+      ? (stats.ticks - stats.slow_ticks) * static_cast<double>(ns_per_second) / static_cast<double>(normal_time)
+      : 0.0;
+    SDL_Log("Network: %.1f ticks/s (+%u slow motion), waited %u of %u (total %.1f ms, max %.1f ms, %u long), "
+            "%llu rollbacks (%llu ticks again, up to %u predicted), %.2f ticks ahead (slowed %.1f ms), "
+            "%u checks matched",
+      rate, stats.slow_ticks, stats.waits, stats.ticks,
       static_cast<double>(stats.total_wait) / ns_per_ms, static_cast<double>(stats.max_wait) / ns_per_ms,
-      stats.long_waits);
-    if (max_prediction_ > 0) {
-      SDL_Log("Rollback: %llu rollbacks, %llu ticks simulated again, up to %u ticks predicted",
-        static_cast<unsigned long long>(network_match_->rollbacks() - stats.rollbacks_at_start),
-        static_cast<unsigned long long>(network_match_->resimulated_ticks() - stats.resimulated_at_start),
-        stats.max_predicted);
-    }
-    SDL_Log("Time sync: %.2f ticks ahead of the other machine, slowed down %.1f ms",
-      network_match_->ticks_ahead(), static_cast<double>(stats.slowed_down) / ns_per_ms);
-    SDL_Log("State checks: %u matched%s", network_match_->matched_checks(),
-      network_match_->state_mismatch() ? ", the matches differ" : "");
+      stats.long_waits,
+      static_cast<unsigned long long>(network_match_->rollbacks() - stats.rollbacks_at_start),
+      static_cast<unsigned long long>(network_match_->resimulated_ticks() - stats.resimulated_at_start),
+      stats.max_predicted,
+      network_match_->ticks_ahead(), static_cast<double>(stats.slowed_down) / ns_per_ms,
+      network_match_->matched_checks());
     stats = {
       .period_start = now,
       .rollbacks_at_start = network_match_->rollbacks(),
@@ -448,15 +445,8 @@ void Game::record_network_tick(const std::uint64_t now) {
 
 void Game::start_network_match() {
   const net::MatchSetup& setup = connection_->setup();
-  // The host's game settings
-  if (setup.speed < option_count<SpeedOptionSelection>) {
-    change_game_speed(static_cast<SpeedOptionSelection>(setup.speed));
-  }
-  if (setup.points < option_count<PointsOptionSelection>) {
-    change_win_score(static_cast<PointsOptionSelection>(setup.points));
-  }
   match_number_ = 0;
-  start_network_match(setup.seed, selected_settings());
+  start_network_match(setup.seed, setup.settings);
 }
 
 void Game::start_network_match(const std::uint32_t seed, const MatchSettings& settings) {
@@ -486,8 +476,7 @@ void Game::end_network_match() {
 
   if (connection_->is_host()) {
     // Wait for the next guest, with the current settings
-    connection_->set_setup_options(static_cast<std::uint8_t>(std::to_underlying(speed_opt_select_)),
-                                   static_cast<std::uint8_t>(std::to_underlying(points_opt_select_)));
+    connection_->set_setup_settings(selected_settings());
     state_ = GameState::NetworkWaiting;
   } else {
     // The guest is done with this host: show why, then go back to the local game
@@ -868,8 +857,13 @@ void Game::volley_state(const TickInput& tick) {
   }
 
   // Slow motion after a point. It's ignored while paused, so the options menu runs at normal speed.
-  const unsigned int fps = (match.slow_motion() && !match.paused()) ? slow_motion_fps_ : target_fps_;
-  target_frame_duration_ = ns_per_second / fps;
+  const bool slow_motion = match.slow_motion() && !match.paused();
+  target_frame_duration_ = ns_per_second / (slow_motion ? slow_motion_fps_ : target_fps_);
+  if (network_match_ && slow_motion) {
+    // Left out of the logged tick rate: they're slow on purpose
+    ++wait_stats_.slow_ticks;
+    wait_stats_.slow_time += target_frame_duration_;
+  }
   if (network_match_) {
     // A machine ahead of the other one makes its frames a bit longer (time sync)
     const auto extra = static_cast<std::uint64_t>(

@@ -19,9 +19,8 @@ struct NetConfig {
   Role role {Role::Host};
   std::string address;       // Host's address (guest only)
   std::uint16_t port {0};    // Port to listen on (host) or to send to (guest)
-  std::uint8_t input_delay {2};
+  std::uint8_t input_delay {0};
   FieldSide host_side {FieldSide::Left};  // Where the host plays (host only)
-  std::uint8_t max_prediction {0};  // Ticks to run ahead of the other machine's input, with rollback (0: lockstep)
 };
 
 enum class ConnectionState {
@@ -76,15 +75,8 @@ public:
    */
   bool wait_for_datagram(std::chrono::nanoseconds timeout) { return transport_.wait_for_data(timeout); }
 
-  /**
-   * Host: change the speed and points of the match setup, for the next guest (its Welcome).
-   * @param speed Speed option
-   * @param points Points option
-   */
-  void set_setup_options(const std::uint8_t speed, const std::uint8_t points) {
-    setup_.speed = speed;
-    setup_.points = points;
-  }
+  /** Host: change the settings of the match setup, for the next guest (its Welcome) */
+  void set_setup_settings(const MatchSettings& settings) { setup_.settings = settings; }
 
   /** Tell the peer that we are leaving (best effort, it may be lost). */
   void send_bye();
