@@ -27,6 +27,9 @@ constexpr static float padding {2};
 constexpr static float gap {10};
 // FPS value (digits): fixed width, so the line doesn't move when the value changes
 constexpr static float fps_w {32};
+// Width of the "FPS" letters. The font is drawn narrower than its natural proportions: the other texts are
+// squeezed by the same amount, so they all look the same size.
+constexpr static float fps_txt_w {22};
 // Ping value (milliseconds): the widest value shown ("999"), right aligned
 constexpr static float ping_value_w {24};
 // Space between a value and its unit
@@ -112,16 +115,16 @@ private:
   // Set after the first failure to render a value, to avoid logging it every frame
   bool text_error_logged_ {false};
 
-  /** @return The width of a text texture drawn text_h high (keeping its proportions) */
-  [[nodiscard]] static float width(SDL_Texture* texture) {
-    if (texture == nullptr || texture->h == 0) {
+  /** @return The width of a text texture, squeezed like the "FPS" letters (fps_txt_w) */
+  [[nodiscard]] float width(SDL_Texture* texture) const {
+    if (texture == nullptr || !fps_txt_texture_ || fps_txt_texture_->w == 0) {
       return 0;
     }
-    return static_cast<float>(texture->w) * text_h / static_cast<float>(texture->h);
+    return static_cast<float>(texture->w) * fps_txt_w / static_cast<float>(fps_txt_texture_->w);
   }
 
   /**
-   * Draw a text texture text_h high, keeping its proportions.
+   * Draw a text texture text_h high, squeezed like the "FPS" letters.
    * @return The x right after it
    */
   float render_at(SDL_Texture* texture, const float x) {
