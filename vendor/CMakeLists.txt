@@ -53,7 +53,7 @@ FetchContent_MakeAvailable(asio)
 
 add_library(asio INTERFACE)
 # SYSTEM: project warning flags (and -Werror) don't apply to the Asio headers
-target_include_directories(asio SYSTEM INTERFACE ${asio_SOURCE_DIR}/asio/include)
+target_include_directories(asio SYSTEM INTERFACE ${asio_SOURCE_DIR}/include)
 target_compile_definitions(asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED)
 if (WIN32)
     # Target Windows 10 and link the Winsock libraries
