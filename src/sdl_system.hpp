@@ -27,6 +27,9 @@ public:
   SDLSystem &operator=(SDLSystem const&) = delete;
   SDLSystem &operator=(SDLSystem &&) = delete;
 
+  /** @return a non-owning pointer to the window */
+  [[nodiscard]] SDL_Window* get_window() const { return window_.get(); }
+
   /** Get a non-owning pointer to the renderer
    * @return a non-owning pointer to the SDL renderer for this window
    */

@@ -45,6 +45,8 @@ You can launch the game by clicking on the icon, or by running this in the termi
 - Classic Pikachu Volleyball gameplay
 - Keyboard controls for player input
 - AI opponent for single-player mode
+- Network play against another computer (**En red** in the main menu): one player creates the game, the other joins
+  it with the address shown on the host's screen. See [docs/NETWORKING.md](docs/NETWORKING.md).
 - Original sound effects and music
 - Murcia LAN Party 2009 custom sprites (plus some new ones)
 - Cross-platform support (Windows, Linux)
@@ -63,7 +65,7 @@ You can launch the game by clicking on the icon, or by running this in the termi
 **Other:**
 - Both left and right player controls can be used to navigate the menus.
 - The **Esc** key pauses the game and opens a menu to change the game options (speed, points, and music).
-- The **F3** key toggles a small panel that displays current FPS.
+- The **F3** key toggles a small panel that displays the current FPS, and the ping in a network game.
 
 *Joystick support is planned for a future version*.
 

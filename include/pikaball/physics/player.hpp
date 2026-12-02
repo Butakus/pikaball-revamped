@@ -4,6 +4,7 @@
 #include "physics_common.hpp"
 
 #include <pikaball/input.hpp>
+#include <pikaball/state_hash.hpp>
 
 namespace pika {
 
@@ -41,6 +42,12 @@ public:
 
   /** Two players are equal if all their state is equal */
   bool operator==(const Player&) const = default;
+
+  /** Add all the state to a hash (the same fields as operator==: keep them in sync) */
+  void add_to_hash(StateHash& hash) const {
+    hash.add(collision_with_ball, x_, y_, velocity_y_, anim_frame_number_, anim_arm_direction_, anim_frame_delay_,
+             lying_down_timer_, field_side_, state_, sound_, diving_direction_, is_winner_, game_ended_);
+  }
 
   /** Initialize the player for a new game (reset state) */
   void initialize_game();

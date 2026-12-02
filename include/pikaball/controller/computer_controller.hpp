@@ -13,17 +13,17 @@ public:
   /**
    * Main controller function.
    * This function will be called by the game at each frame when the world is updated.
-   * @param physics_view The current state of the game physics (Ball and players).
+   * @param physics The current state of the game physics (Ball and players).
    * @return The player input for the player that is being controlled by the computer.
    */
-  [[nodiscard]] PlayerInput on_update(const PhysicsView& physics_view) override;
+  [[nodiscard]] PlayerInput on_update(const Physics& physics) override;
 
   /**
    * This function will be called when a new round start.
    * It can be overridden if the controller wants to do any setup before the round starts.
    * @param physics The current state of the game physics (Ball and players).
    */
-  void on_round_start(const PhysicsView& physics) override;
+  void on_round_start(const Physics& physics) override;
 
 private:
   Ball ball_ {};

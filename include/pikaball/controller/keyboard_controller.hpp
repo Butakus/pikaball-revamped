@@ -12,10 +12,10 @@ public:
   /**
    * Main controller function.
    * This function will be called by the game at each frame when the world is updated.
-   * The param PhysicsView is ignored.
+   * The Physics parameter is ignored.
    * @return The player input for the player that is being controlled according to the keyboard state.
    */
-  [[nodiscard]] PlayerInput on_update(const PhysicsView&) override;
+  [[nodiscard]] PlayerInput on_update(const Physics&) override;
 
   /**
    * Store the current local input (from the game's keyboard handling).

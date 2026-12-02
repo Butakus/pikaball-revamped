@@ -50,6 +50,8 @@ flatpak run io.github.butakus.pikaball
 * Jugabilidad clásica del *Pikachu Volleyball*.
 * Control de los jugadores por teclado.
 * Modo de un solo jugador contra oponente IA.
+* Partidas en red contra otro ordenador (**En red** en el menú principal): un jugador crea la partida y el otro se une
+  con la dirección que aparece en la pantalla del anfitrión. Ver [docs/NETWORKING.md](docs/NETWORKING.md).
 * Efectos de sonido y música originales.
 * Sprites personalizados de la Murcia LAN Party 2009 (además de algunos nuevos).
 * Soporte multiplataforma (Windows, Linux).
@@ -71,7 +73,7 @@ flatpak run io.github.butakus.pikaball
 
 * Los controles de ambos jugadores (izquierdo y derecho) se pueden usar para navegar por los menús.
 * La tecla **Esc** pausa el juego y abre un menú para cambiar las opciones del juego (velocidad, puntos y música).
-* La tecla **F3** alterna un pequeño panel que muestra los FPS actuales.
+* La tecla **F3** alterna un pequeño panel que muestra los FPS actuales, y el ping en una partida en red.
 
 *El soporte para joystick está planeado para una versión futura.*
 

@@ -3,25 +3,35 @@
 
 #include "ball.hpp"
 #include "pikaball/input.hpp"
+#include "pikaball/random.hpp"
 #include "player.hpp"
 
-#include <memory>
+#include <cstdint>
+#include <random>
 
 namespace pika {
 
+/**
+ * The ball and the players, and the random numbers of the simulation.
+ */
 class Physics {
 public:
-  // Utility typedef
-  using Ptr = std::unique_ptr<Physics>;
+  /**
+   * @param seed Seed for the simulation's random numbers.
+   *             Networked games must use the same seed on both machines.
+   */
+  explicit Physics(std::uint32_t seed = std::random_device{}());
 
-  Physics();
-  ~Physics() = default;
+  /** Two simulations are equal if the ball, the players and the random number sequence are equal */
+  bool operator==(const Physics&) const = default;
 
-  // Delete copy and move operations
-  Physics(const Physics&) = delete;
-  Physics& operator=(const Physics&) = delete;
-  Physics(Physics&&) = delete;
-  Physics& operator=(Physics&&) = delete;
+  /** Add all the state to a hash (the same as operator==) */
+  void add_to_hash(StateHash& hash) const {
+    player_left_.add_to_hash(hash);
+    player_right_.add_to_hash(hash);
+    ball_.add_to_hash(hash);
+    rng_.add_to_hash(hash);
+  }
 
   /**
    * Reset ball and players positions for the new round
@@ -50,12 +60,17 @@ public:
   /** Reset sounds of players and ball after an iteration */
   void reset_sound();
 
+  /** Restart the sequence of the random numbers with a new seed */
+  void seed(const std::uint32_t seed) { rng_.seed(seed); }
+
   [[nodiscard]] const Ball& ball() const { return ball_; }
   [[nodiscard]] const Player& player(const FieldSide& side) const;
 private:
   Player player_left_;
   Player player_right_;
   Ball ball_ {};
+  // Random numbers of the simulation
+  Rng rng_;
 
   /**
    * Check and process collisions between the ball and a player
@@ -64,30 +79,6 @@ private:
    */
   void collision_ball_player(Player& player, const PlayerInput& input);
 
-};
-
-/**
- * A simple interface to the Physics object to be used by the controllers.
- * This prevents the Controller from casting const away
- * from the Physics object and doing nasty stuff
- *
- * The Object holds a const copy to the Ball and Player objects.
- */
-class PhysicsView {
-public:
-  explicit PhysicsView(const Physics& physics) :
-    ball(physics.ball()),
-    player_left(physics.player(FieldSide::Left)),
-    player_right(physics.player(FieldSide::Right))
-  {}
-  ~PhysicsView() = default;
-
-  /** Two views are equal if the ball and both players are equal */
-  bool operator==(const PhysicsView&) const = default;
-
-  const Ball ball;
-  const Player player_left;
-  const Player player_right;
 };
 
 } // namespace pika

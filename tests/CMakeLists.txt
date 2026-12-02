@@ -19,10 +19,18 @@ add_executable(pikaball_tests
     test_physics.cpp
     test_player.cpp
     test_ball.cpp
+    test_match.cpp
+    test_net.cpp
+    test_network_session.cpp
+    test_network_match.cpp
+    test_time_sync.cpp
 )
 target_include_directories(pikaball_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pikaball_tests PRIVATE
     ${PROJECT_NAME}_physics
+    ${PROJECT_NAME}_match
+    ${PROJECT_NAME}_kb_controller
+    ${PROJECT_NAME}_net
     doctest::doctest
     pika_warnings
 )

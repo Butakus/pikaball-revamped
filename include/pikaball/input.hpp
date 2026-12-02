@@ -1,6 +1,10 @@
 #ifndef PIKA_INPUT_HPP
 #define PIKA_INPUT_HPP
 
+#include <cstdint>
+#include <optional>
+#include <string>
+
 namespace pika {
 
 struct MenuInput {
@@ -11,6 +15,9 @@ struct MenuInput {
   bool enter_left = false;
   bool enter_right = false;
   bool enter = false;  // Will be true if any of the other two are true
+  // Text typed while the text input is on (an address in the network menu), and Backspace
+  std::string text;
+  bool erase = false;
 };
 
 enum class DirX {
@@ -29,6 +36,45 @@ struct PlayerInput {
   DirX direction_x;
   DirY direction_y;
   bool power_hit;
+
+  bool operator==(const PlayerInput&) const = default;
+};
+
+/**
+ * The game settings that can change during a match. In a network match, the host chooses them.
+ */
+struct MatchSettings {
+  // Speed option (an index of the game's speed options: the match only keeps it for the game)
+  std::uint8_t speed {0};
+  // Points needed to win
+  std::uint8_t win_score {15};
+
+  bool operator==(const MatchSettings&) const = default;
+};
+
+/**
+ * All the input that drives the game simulation in one frame.
+ * In a network game, both machines must apply the same TickInput on the same frame.
+ */
+struct TickInput {
+  PlayerInput left {};
+  PlayerInput right {};
+  bool pause_toggle {false};
+  // New settings from this tick on (in a network match, from the host's input). Nothing: no change.
+  std::optional<MatchSettings> settings {};
+};
+
+/**
+ * One player's part of a TickInput: their PlayerInput and their pause key.
+ * In a network game, each machine sends its own player's SideInput to the other one.
+ */
+struct SideInput {
+  PlayerInput player {};
+  bool pause_toggle {false};
+  // The host's current settings (in every input of the host). Nothing in the guest's inputs.
+  std::optional<MatchSettings> settings {};
+
+  bool operator==(const SideInput&) const = default;
 };
 
 /**
