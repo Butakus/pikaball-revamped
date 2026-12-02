@@ -136,6 +136,9 @@ void Game::step() {
       last_ready_sent_ms_ = SDL_GetTicks();
     }
   }
+  if (state_ == GameState::VolleyGame && network_match_ && network_match_->state_mismatch()) {
+    end_differing_match();
+  }
   if (state_ == GameState::VolleyGame && network_match_ && !exchange_network_input(tick)) {
     // The other machine's input for this tick hasn't arrived yet: don't simulate or draw, retry at once
     waiting_for_peer_ = true;
@@ -422,13 +425,6 @@ void Game::record_network_tick(const std::uint64_t now) {
   ++stats.ticks;
   stats.max_predicted = std::max(stats.max_predicted, network_match_->predicted_ticks());
 
-  if (const auto mismatch = network_match_->state_mismatch(); mismatch && !state_mismatch_logged_) {
-    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-      "The two machines' matches differ! Found by the state check after tick %u (checked every %u ticks)",
-      *mismatch - 1, net::NetworkSession::check_interval_ticks);
-    state_mismatch_logged_ = true;
-  }
-
   const std::uint64_t elapsed = now - stats.period_start;
   if (elapsed >= ns_per_second) {
     constexpr double ns_per_ms = 1e6;
@@ -496,7 +492,7 @@ void Game::start_network_match(const std::uint32_t seed, const MatchSettings& se
   wait_stats_ = {.period_start = SDL_GetTicksNS()};
   wait_start_.reset();
   gave_up_waiting_ = false;
-  state_mismatch_logged_ = false;
+  match_differs_ = false;
   pause_ = false;
   network_notice_.reset();
 
@@ -505,6 +501,25 @@ void Game::start_network_match(const std::uint32_t seed, const MatchSettings& se
                          match_number_, seed, settings);
   apply_network_settings(settings);
   enter_volley_game();
+}
+
+void Game::enter_network_rematch() {
+  state_ = GameState::NetworkRematch;
+  rematch_ready_.reset();
+  peer_started_next_match_ = false;
+  pause_ = false;
+  target_frame_duration_ = ns_per_second / target_fps_;
+}
+
+void Game::end_differing_match() {
+  // Each player would see a different game. It's checked at the start of every step, so a machine that stalls
+  // (waiting for inputs that don't come) ends the match too.
+  SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+    "The two machines' matches differ! Found by the state check after tick %u (checked every %u ticks). "
+    "The match ends.", *network_match_->state_mismatch() - 1, net::NetworkSession::check_interval_ticks);
+  match_differs_ = true;
+  sdl_sys_.get_sound()->stop_music();
+  enter_network_rematch();
 }
 
 void Game::end_network_match() {
@@ -762,6 +777,9 @@ void Game::network_rematch_state() {
   }
 
   std::vector<std::string> lines;
+  if (match_differs_) {
+    lines.emplace_back(txt::str_net_match_differs);
+  }
   if (rematch_ready_) {
     lines.emplace_back(txt::str_net_rematch_waiting);
   } else {
@@ -1040,11 +1058,7 @@ void Game::volley_state(const TickInput& tick) {
   if (events.finished) {
     if (network_match_) {
       // Both machines end the match after the same (confirmed) tick. Then each player asks for a rematch.
-      state_ = GameState::NetworkRematch;
-      rematch_ready_.reset();
-      peer_started_next_match_ = false;
-      pause_ = false;
-      target_frame_duration_ = ns_per_second / target_fps_;
+      enter_network_rematch();
       return;
     }
     match_.reset();

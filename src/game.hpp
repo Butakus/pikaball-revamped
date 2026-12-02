@@ -171,8 +171,8 @@ private:
   constexpr static std::uint64_t max_wait_before_predicting_ {ns_per_second / 100};
   // The last step gave up waiting for the other machine (the frame schedule starts again)
   bool gave_up_waiting_ {false};
-  // The matches of the two machines differ, and it was logged (once per match)
-  bool state_mismatch_logged_ {false};
+  // The matches of the two machines differed: the match was ended (shown on the rematch screen)
+  bool match_differs_ {false};
   // While sleeping between frames, the socket is listened to until this long before the next step; the rest is
   // a precise sleep (the socket wait may wake up late, on some systems)
   constexpr static std::uint64_t precise_sleep_margin_ {ns_per_second / 500};
@@ -260,6 +260,14 @@ private:
    * @param settings Settings at the start (the same on both machines)
    */
   void start_network_match(std::uint32_t seed, const MatchSettings& settings);
+  /** After a network match: go to the rematch screen (the finished match's inputs keep being sent) */
+  void enter_network_rematch();
+  /**
+   * The state checks found that the two machines' matches differ (a bug, or builds that compute something
+   * differently): end the match, and show it on the rematch screen. The other machine finds it too: this one keeps
+   * sending the inputs of the match, with its state checks.
+   */
+  void end_differing_match();
   /** The other machine is gone: end the network match, and show why */
   void end_network_match();
   /** This player leaves the network game (options menu, or Esc while waiting): go back to the local game */

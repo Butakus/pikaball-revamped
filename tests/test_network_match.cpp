@@ -150,6 +150,36 @@ TEST_CASE("NetworkMatch: the state checks detect matches that differ") {
   CHECK(host.network_match.matched_checks() == 0);
 }
 
+TEST_CASE("NetworkMatch: when one machine stops at a difference, the other one finds it too") {
+  // Like the game: a machine that finds the difference ends the match, and only keeps sending its last message
+  // (the rematch screen). The other one must still find it, with the checks in those messages.
+  std::uint8_t prediction {8};
+  SUBCASE("rollback") {}
+  SUBCASE("lockstep") { prediction = 0; }
+  CAPTURE(prediction);
+  Machine host(FieldSide::Left, 1, prediction, 1, 0, 1234);
+  Machine guest(FieldSide::Right, 1, prediction, 2, 25, 4321);
+  FakeLink to_guest(30);
+  FakeLink to_host(31);
+  const auto step = [](Machine& machine, const std::uint64_t now, FakeLink& outgoing) {
+    if (machine.network_match.state_mismatch()) {
+      outgoing.send(now, machine.network_match.make_message());
+    } else {
+      machine.frame(now, outgoing, 100000);
+    }
+  };
+  std::uint64_t now = 0;
+  while (!(host.network_match.state_mismatch() && guest.network_match.state_mismatch()) && now < 10000) {
+    step(host, now, to_guest);
+    step(guest, now, to_host);
+    ++now;
+    host.receive(now, to_host);
+    guest.receive(now, to_guest);
+  }
+  CHECK(host.network_match.state_mismatch() == NetworkSession::check_interval_ticks);
+  CHECK(guest.network_match.state_mismatch() == NetworkSession::check_interval_ticks);
+}
+
 TEST_CASE("NetworkMatch: in lockstep it never predicts nor rolls back") {
   Machine host(FieldSide::Left, 1, 0, 1, 0);
   Machine guest(FieldSide::Right, 1, 0, 2, 25);

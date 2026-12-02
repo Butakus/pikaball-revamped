@@ -250,7 +250,7 @@ stateDiagram-v2
     direction LR
     NetworkMenu --> NetworkWaiting: Empezar
     NetworkWaiting --> VolleyGame: connected (match 0)
-    VolleyGame --> NetworkRematch: the match ends (a confirmed tick)
+    VolleyGame --> NetworkRematch: the match ends (a confirmed tick), or the matches differ
     NetworkRematch --> VolleyGame: both pressed Enter (match n + 1)
     VolleyGame --> NetworkWaiting: host - the guest left or was lost
     NetworkRematch --> NetworkWaiting: host - the guest left or was lost
@@ -401,11 +401,16 @@ compiler or platform), would make them drift apart silently. The state checks de
   on every platform). Predicted ticks aren't hashed: they could still change.
 - Every Input message carries the newest check, so a lost one is repaired by the next.
 - The session compares the other machine's check with its own of the same tick (it keeps its last 32), and reports
-  the first difference (`state_mismatch()`). The game logs it once per match, as an error:
-  `The two machines' matches differ! Found by the state check after tick 15 (checked every 16 ticks)`.
+  the first difference (`state_mismatch()`). The difference started at most 16 ticks before.
+- **The match ends:** each player would see a different game, so the game ends the match and goes to the rematch
+  screen, with "Las partidas no coinciden" (the matches don't match). It's checked at the start of every step, so a
+  machine stalled waiting for inputs ends it too. It's logged as an error: `The two machines' matches differ! Found
+  by the state check after tick 15 (checked every 16 ticks). The match ends.`
+- **The other machine** finds it too: on the rematch screen, the machine that ended the match keeps sending its last
+  Input message, with its state checks. The rematch starts a new match from the same state on both machines.
 
-The difference started at most 16 ticks before. It's only detected: nothing is repaired, and each machine goes on
-with its own version.
+The difference isn't repaired. Repairing it would need the host to send its whole match to the guest, and the guest
+to load it and simulate its ticks again; it was left out, as no test has ever shown a difference.
 
 ## Time diagrams
 
@@ -612,8 +617,7 @@ Network: ping 3.1 ms, 25.0 ticks/s (+0 slow motion), waited 25 of 25 (total 48.6
 
 ## Limitations and future work
 
-- **Differences are only detected.** Planned: when the state checks differ, the host sends its confirmed match, and
-  the guest takes it and simulates its predicted ticks again.
+- **Differences end the match.** They aren't repaired (see [State checks](#state-checks)).
 - **IPv4 and LAN only.** Internet play behind NAT needs a relay or hole punching (e.g. libdatachannel). Until then,
   the host's router must forward the port.
 - **Fixed input delay.** 0 from the menu. It could be chosen automatically from the ping, or for internet games.

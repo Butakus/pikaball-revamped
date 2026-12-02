@@ -44,6 +44,7 @@ static constexpr char str_net_connection_lost [] = "Se ha perdido la conexion";
 static constexpr char str_net_rematch [] = "Enter: revancha";
 static constexpr char str_net_rematch_waiting [] = "Esperando al rival";
 static constexpr char str_net_peer_wants_rematch [] = "El rival pide revancha";
+static constexpr char str_net_match_differs [] = "Error de sincronizacion";
 static constexpr char str_net_options [] = "Esc: opciones";
 static constexpr char str_net_leave [] = "Esc: salir";
 // Network menu
