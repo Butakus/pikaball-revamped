@@ -17,6 +17,8 @@ finish-args:
   - --device=dri
   # Audio
   - --socket=pulseaudio
+  # Network play (UDP)
+  - --share=network
 modules:
   - name: pikaball
     buildsystem: cmake-ninja
