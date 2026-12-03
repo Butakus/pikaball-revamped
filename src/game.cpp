@@ -465,8 +465,13 @@ void Game::start_network_game(const net::NetConfig& config) {
     connection_ = net::Connection::host(config.port, setup);
     host_address_.clear();
     if (const auto ip = net::find_local_address()) {
-      host_address_ = net::PeerAddress {.ip = *ip, .port = connection_->local_port()}.to_string();
-      SDL_Log("Hosting a network game at %s", host_address_.c_str());
+      const net::PeerAddress address {.ip = *ip, .port = connection_->local_port()};
+      SDL_Log("Hosting a network game at %s", address.to_string().c_str());
+      // The guest's address row uses the default port when none is typed: show it only if it's another one
+      host_address_ = address.to_string();
+      if (address.port == net::default_port) {
+        host_address_ = host_address_.substr(0, host_address_.rfind(':'));
+      }
     } else {
       SDL_Log("Hosting a network game on UDP port %u (local address not found)", connection_->local_port());
     }

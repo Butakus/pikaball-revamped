@@ -48,8 +48,9 @@ From the main menu, choose **En red**. The network menu is drawn over the main m
 | Direccion | Guest | The host's address: `a.b.c.d` or `a.b.c.d:port` (IPv4 only), typed with the keyboard. |
 | Empezar | Both | The host starts waiting for a guest, the guest connects. Enter on Direccion also starts. |
 
-- Games hosted from the menu use UDP port **7777** (`net::default_port`), and an address typed without a port goes
-  to that port. The host's waiting screen shows its address and port.
+- Games hosted from the menu use UDP port **7069** (`net::default_port`, "pi" in ASCII hex), and an address typed
+  without a port goes to that port. The host's waiting screen shows its address, with the port only if it isn't
+  the default one.
 - Menu games use no input delay: rollback hides the latency. The delay may be chosen automatically in the future
   (from the ping, or for internet games).
 - If the game can't start (an invalid address, or the port is in use), a message says so.
@@ -59,17 +60,21 @@ The command line starts a network game too, skipping the intro and the menus (ha
 this way goes back to the intro when it ends.
 
 ```bash
-# Host on UDP port 7777, playing on the left, without input delay
-pikaball_revamped --host 7777 --side left --delay 0
+# Host on the default UDP port (7069), playing on the left, without input delay
+pikaball_revamped --host --side left --delay 0
 
 # Join it
-pikaball_revamped --join 192.168.1.10:7777
+pikaball_revamped --join 192.168.1.10
+
+# The same on another port
+pikaball_revamped --host 7100
+pikaball_revamped --join 192.168.1.10:7100
 ```
 
 | Option | Who | Meaning |
 |---|---|---|
-| `--host <port>` | Host | Listen on this UDP port (1–65535). |
-| `--join <address:port>` | Guest | Join the host at this address (name or IPv4) and port. |
+| `--host [port]` | Host | Listen on this UDP port (1–65535, default 7069). |
+| `--join <address[:port]>` | Guest | Join the host at this address (name or IPv4) and port (default 7069). |
 | `--delay <0-1>` | Host | Input delay in ticks (default 0). See [Input delay](#input-delay). |
 | `--side left\|right` | Host | The side the host plays on (default left). |
 

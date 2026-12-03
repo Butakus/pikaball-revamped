@@ -62,8 +62,8 @@ T parse_number(const std::string_view text, const T min, const T max, const char
 
 /**
  * Parse the network game options. Temporary for development, until the game has menus for it:
- *   --host <port>            Host a network game on the given UDP port
- *   --join <address:port>    Join the network game hosted at address:port
+ *   --host [port]            Host a network game on the given UDP port (default net::default_port)
+ *   --join <address[:port]>  Join the network game hosted at address:port (default net::default_port)
  *   --delay <frames>         Input delay in frames, 0 or 1 (host only, default 0)
  *   --side <left|right>      Side where the host plays (host only, default left)
  * @return The network settings, or nothing for a local game
@@ -77,6 +77,16 @@ std::optional<pika::net::NetConfig> parse_net_options(const int argc, char** arg
         const std::string_view option = argv[i];
         if (option != "--host" && option != "--join" && option != "--delay" && option != "--side") {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Ignoring unknown option '%s'", argv[i]);
+            continue;
+        }
+        // The port of --host is optional: the next argument is its value unless it's another option
+        if (option == "--host" && (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--"))) {
+            if (config) {
+                throw std::invalid_argument("Use only one of --host and --join");
+            }
+            config.emplace();
+            config->role = pika::net::NetConfig::Role::Host;
+            config->port = pika::net::default_port;
             continue;
         }
         if (i + 1 >= argc) {
@@ -103,14 +113,19 @@ std::optional<pika::net::NetConfig> parse_net_options(const int argc, char** arg
             config->role = pika::net::NetConfig::Role::Host;
             config->port = parse_number<std::uint16_t>(value, 1, 65535, "port");
         } else {
-            // The port is after the last ':'
+            // The port is after the last ':', if there is one
+            config->role = pika::net::NetConfig::Role::Guest;
             const auto colon = value.rfind(':');
             if (colon == std::string_view::npos) {
-                throw std::invalid_argument("Use --join <address:port>");
+                config->address = value;
+                config->port = pika::net::default_port;
+            } else {
+                config->address = value.substr(0, colon);
+                config->port = parse_number<std::uint16_t>(value.substr(colon + 1), 1, 65535, "port");
             }
-            config->role = pika::net::NetConfig::Role::Guest;
-            config->address = value.substr(0, colon);
-            config->port = parse_number<std::uint16_t>(value.substr(colon + 1), 1, 65535, "port");
+            if (config->address.empty()) {
+                throw std::invalid_argument("Use --join <address[:port]>");
+            }
         }
     }
     const bool hosting = config && config->role == pika::net::NetConfig::Role::Host;
