@@ -42,7 +42,7 @@ enum class MessageType : std::uint8_t {
  */
 constexpr std::uint8_t max_input_delay {1};
 // UDP port of games hosted from the menu (and of a typed address without a port)
-constexpr std::uint16_t default_port {7777};
+constexpr std::uint16_t default_port {7069};  // "pi" in ASCII hex (0x70 0x69)
 
 /** Everything both machines must agree on before the first frame. Chosen by the host. */
 struct MatchSetup {
