@@ -42,7 +42,7 @@ enum class OptionMenuSelection {
   Speed = 0,
   Points = 1,
   Music = 2,
-  Leave = 3,  // Network games only
+  Leave = 3,  // In a match only
 };
 template <> inline constexpr int option_count<OptionMenuSelection> = 4;
 

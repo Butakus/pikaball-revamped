@@ -272,6 +272,9 @@ private:
   void end_network_match();
   /** This player leaves the network game (options menu, or Esc while waiting): go back to the local game */
   void leave_network_game();
+
+  /** The players leave the local match (options menu): go back to the main menu */
+  void leave_local_match();
   /**
    * Render the screen shown while waiting for the other machine (host) or for the host to answer (guest).
    * Esc (the tick's pause toggle) leaves the network game.

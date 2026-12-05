@@ -349,14 +349,20 @@ public:
   }
 
   /**
-   * Show the rows of a network game
-   * @param network True to show the row to leave the network game
-   * @param settings_locked True if the speed and points can't be changed (they're the host's)
+   * Lock the speed and points rows
+   * @param settings_locked True if the speed and points can't be changed (they're the host's in a network game)
    */
-  void set_network(const bool network, const bool settings_locked) {
-    network_ = network;
+  void set_settings_locked(const bool settings_locked) {
     speed_option_->set_locked(settings_locked);
     points_option_->set_locked(settings_locked);
+  }
+
+  /**
+   * Show the row to leave the current game
+   * @param shown True in a match (local or network), false in the main menu
+   */
+  void show_leave(const bool shown) {
+    leave_shown_ = shown;
   }
 
   /** Render the options text */
@@ -382,7 +388,7 @@ public:
     speed_option_->render();
     points_option_->render();
     music_option_->render();
-    if (network_) {
+    if (leave_shown_) {
       leave_option_->render();
     }
 
@@ -410,7 +416,7 @@ private:
   std::unique_ptr<OptionItem> music_option_;
   std::unique_ptr<OptionItem> leave_option_;
   OptionMenuSelection selection_ = OptionMenuSelection::Speed;
-  bool network_ = false;
+  bool leave_shown_ = false;
 
   /** Get the option item for a menu selection */
   [[nodiscard]] OptionItem& option(const OptionMenuSelection selection) const {

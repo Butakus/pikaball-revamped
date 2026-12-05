@@ -484,7 +484,7 @@ void Game::start_network_game(const net::NetConfig& config) {
   frame_counter_ = 0;
   state_ = GameState::NetworkWaiting;
   // The options menu has the row to leave, and the guest can't change the host's settings
-  options_view_->set_network(true, !connection_->is_host());
+  options_view_->set_settings_locked(!connection_->is_host());
 }
 
 void Game::start_network_match() {
@@ -544,7 +544,7 @@ void Game::end_network_match() {
   } else {
     // The guest is done with this host: show why, then go back to the local game
     connection_.reset();
-    options_view_->set_network(false, false);
+    options_view_->set_settings_locked(false);
     notice_end_ms_ = SDL_GetTicks() + notice_duration_ms_;
     state_ = GameState::NetworkNotice;
   }
@@ -557,7 +557,7 @@ void Game::leave_network_game() {
   network_match_.reset();
   rematch_ready_.reset();
   network_notice_.reset();
-  options_view_->set_network(false, false);
+  options_view_->set_settings_locked(false);
   sdl_sys_.get_sound()->stop_music();
   pause_ = false;
   option_menu_select_ = OptionMenuSelection::Speed;
@@ -570,6 +570,21 @@ void Game::leave_network_game() {
     state_ = GameState::Intro;
     intro_view_->start();
   }
+}
+
+void Game::leave_local_match() {
+  SDL_Log("Leaving the match");
+  match_.reset();
+  sdl_sys_.get_sound()->stop_music();
+  pause_ = false;
+  option_menu_select_ = OptionMenuSelection::Speed;
+  target_frame_duration_ = ns_per_second / target_fps_;
+  // Back to the main menu without intro
+  state_ = GameState::Menu;
+  menu_view_->start();
+  menu_state_ = MenuState::Menu;
+  menu_view_->change_selection(player_selection_);
+  frame_counter_ = view::MenuView::start_frames + 1;
 }
 
 void Game::enter_network_menu() {
@@ -1026,16 +1041,23 @@ void Game::menu_options_state() {
   if (value_delta != 0 && option_menu_select_ == OptionMenuSelection::Music) {
     change_music(step_option(music_opt_select_, value_delta));
   }
-  // Enter on the last row leaves the network game
-  if (network && option_menu_select_ == OptionMenuSelection::Leave && menu_input_.enter) {
-    leave_network_game();
+  // Enter on the last row leaves the game
+  const bool local_match = !network && state_ == GameState::VolleyGame;
+  const bool can_leave = network || local_match;
+  if (can_leave && option_menu_select_ == OptionMenuSelection::Leave && menu_input_.enter) {
+    if (network) {
+      leave_network_game();
+    } else {
+      leave_local_match();
+    }
     return;
   }
-  // Up/down moves to another option (cycling around). The row to leave is only there in network games.
-  const int rows = network ? option_count<OptionMenuSelection> : option_count<OptionMenuSelection> - 1;
+  // Up/down moves to another option (cycling around). The row to leave is not there in the main menu.
+  const int rows = can_leave ? option_count<OptionMenuSelection> : option_count<OptionMenuSelection> - 1;
   option_menu_select_ = static_cast<OptionMenuSelection>(
     ((std::to_underlying(option_menu_select_) + row_delta) % rows + rows) % rows);
 
+  options_view_->show_leave(can_leave);
   options_view_->select_option(option_menu_select_);
   options_view_->select_speed(speed_opt_select_);
   options_view_->select_points(points_opt_select_);
