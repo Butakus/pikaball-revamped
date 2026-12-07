@@ -136,6 +136,20 @@ private:
   std::unique_ptr<PlayerController> controller_left_ {nullptr};
   std::unique_ptr<PlayerController> controller_right_ {nullptr};
 
+  // A connected game controller and the player side it drives. The gamepad input is merged with the
+  // keyboard, so either device can play a side. Opened, read and closed only on the step thread.
+  struct Gamepad {
+    // SDL gamepad handle. Closed when the controller is unplugged or the game ends (its deleter).
+    std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)> handle {nullptr, SDL_CloseGamepad};
+    // Instance id of the controller (SDL_EVENT_GAMEPAD_* carry it to match the handle)
+    SDL_JoystickID id {0};
+    // The side it plays: the first controller plays left, the second right. Empty if both are taken
+    // (an unassigned controller can still navigate the menus, but doesn't drive a player).
+    std::optional<FieldSide> side {};
+  };
+  // The connected controllers, in the order they were plugged in
+  std::vector<Gamepad> gamepads_;
+
   // Connection to the other machine in a network game. Empty in a local game.
   std::optional<net::Connection> connection_;
   // Host: this machine's local network address and port ("a.b.c.d:port"), to show while waiting.
@@ -207,6 +221,27 @@ private:
    * @return The simulation input from this machine's keyboard
    */
   TickInput compile_events();
+
+  // Directions currently held on the gamepad(s) of a side (D-pad and left stick)
+  struct PadDirections {
+    bool left {false};
+    bool right {false};
+    bool up {false};
+    bool down {false};
+  };
+  /**
+   * Read the directions held on the gamepad(s) assigned to a side (D-pad and left stick past a
+   * deadzone). Merged with the keyboard in compile_events, so either device moves the player.
+   * @param side The side to read
+   * @return The directions held (none if no gamepad plays that side)
+   */
+  [[nodiscard]] PadDirections gamepad_directions(FieldSide side) const;
+  /** Open a newly connected gamepad and assign it the first free side (left, then right) */
+  void add_gamepad(SDL_JoystickID id);
+  /** Close a disconnected gamepad and free the side it played */
+  void remove_gamepad(SDL_JoystickID id);
+  /** @return The side a gamepad plays, or empty if it has none (or isn't a known controller) */
+  [[nodiscard]] std::optional<FieldSide> gamepad_side(SDL_JoystickID id) const;
 
   /**
    * Apply the simulation input of this frame: pause toggle (menu only), and player inputs.

@@ -49,6 +49,7 @@ flatpak run io.github.butakus.pikaball
 
 * Jugabilidad clásica del *Pikachu Volleyball*.
 * Control de los jugadores por teclado.
+* Soporte de mando / gamepad, con conexión en caliente (juega con teclado o mando, o mezcla ambos).
 * Modo de un solo jugador contra oponente IA.
 * Partidas en red contra otro ordenador (**En red** en el menú principal): un jugador crea la partida y el otro se une
   con la dirección que aparece en la pantalla del anfitrión. Ver [docs/NETWORKING.md](docs/NETWORKING.md).
@@ -69,13 +70,19 @@ flatpak run io.github.butakus.pikaball
 * Movimiento: Flechas de dirección
 * Hit: **Enter** o **Enter del teclado numérico**
 
+**Controles del mando:**
+
+* Conecta un mando y funciona solo: el primero controla al jugador izquierdo y el segundo al derecho. Los mandos se pueden conectar o desconectar con el juego en marcha.
+* Movimiento: **cruceta (D-pad)** o **stick izquierdo**
+* Golpe / confirmar: botón inferior (**A** / **Cruz**) o botón derecho (**B** / **Círculo**)
+* Pausa / menú de opciones: **Start**
+* La entrada de un mando se combina con el teclado de su lado, así que puedes jugar con cualquiera de los dos (útil para elegir lado en un jugador: golpea con el mando para jugar en su lado).
+
 **Otros:**
 
-* Los controles de ambos jugadores (izquierdo y derecho) se pueden usar para navegar por los menús.
+* Los controles de ambos jugadores (teclado o mando) se pueden usar para navegar por los menús.
 * La tecla **Esc** pausa el juego y abre un menú para cambiar las opciones del juego (velocidad, puntos y música).
 * La tecla **F3** alterna un pequeño panel que muestra los FPS actuales, y el ping en una partida en red.
-
-*El soporte para joystick está planeado para una versión futura.*
 
 ## Compilación (Build)
 Si quieres compilar el juego desde fuente, sigue las instrucciones que aparecen en [docs/BUILDING.md](docs/BUILDING.md).
