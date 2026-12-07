@@ -4,7 +4,7 @@
 
 namespace pika {
 
-constexpr uint32_t sdl_init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO;
+constexpr uint32_t sdl_init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD;
 constexpr uint64_t sdl_window_flags = SDL_WINDOW_RESIZABLE;
 
 SDLSystem::SDLSystem() {

@@ -44,6 +44,7 @@ You can launch the game by clicking on the icon, or by running this in the termi
 
 - Classic Pikachu Volleyball gameplay
 - Keyboard controls for player input
+- Gamepad / controller support, with hot-plugging (play with a keyboard or a controller, or mix both)
 - AI opponent for single-player mode
 - Network play against another computer (**En red** in the main menu): one player creates the game, the other joins
   it with the address shown on the host's screen. See [docs/NETWORKING.md](docs/NETWORKING.md).
@@ -62,12 +63,17 @@ You can launch the game by clicking on the icon, or by running this in the termi
 - Movement: Arrow keys
 - Hit: **Enter** or **Numpad Enter**
 
+**Gamepad controls:**
+- Plug in a controller and it just works: the first one controls the left player, the second one the right player. Controllers can be connected or disconnected while the game is running.
+- Movement: **D-pad** or **left stick**
+- Hit / confirm: bottom face button (**A** / **Cross**) or right face button (**B** / **Circle**)
+- Pause / options menu: **Start**
+- A controller's input is merged with its side's keyboard, so you can play with either (handy for picking the side in single-player: hit with the controller to play its side).
+
 **Other:**
-- Both left and right player controls can be used to navigate the menus.
+- Both left and right player controls (keyboard or gamepad) can be used to navigate the menus.
 - The **Esc** key pauses the game and opens a menu to change the game options (speed, points, and music).
 - The **F3** key toggles a small panel that displays the current FPS, and the ping in a network game.
-
-*Joystick support is planned for a future version*.
 
 ## Build
 If you want to build the game yourself, follow the instructions in [docs/BUILDING.md](docs/BUILDING.md).

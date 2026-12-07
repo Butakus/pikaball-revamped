@@ -42,6 +42,24 @@ constexpr int erase = SDL_SCANCODE_BACKSPACE;
 
 } // namespace pika::keys
 
+namespace pad {
+/**
+ * Gamepad bindings. The face buttons hit / confirm, Start pauses, and the D-pad navigates the menus.
+ * The D-pad and the left stick move the player (merged with the keyboard).
+ */
+
+// Power hit, and confirm in the menus (the two bottom face buttons, so it's the same on any layout)
+constexpr SDL_GamepadButton hit = SDL_GAMEPAD_BUTTON_SOUTH;
+constexpr SDL_GamepadButton hit_alt = SDL_GAMEPAD_BUTTON_EAST;
+// Pause / open the options menu
+constexpr SDL_GamepadButton pause = SDL_GAMEPAD_BUTTON_START;
+
+// Magnitude past which the left stick counts as a held direction (SDL axes range [-32768, 32767]).
+// Half travel: firm enough that a resting stick never drifts into an input.
+constexpr int stick_deadzone = 16000;
+
+} // namespace pika::pad
+
 namespace {
 
 /*
@@ -191,6 +209,12 @@ void Game::handle_event(const SDL_Event * event) {
   } else if (event->type == SDL_EVENT_TEXT_INPUT && event->text.text != nullptr) {
     std::lock_guard lock(events_mutex_);
     text_queue_ += event->text.text;
+  } else if (event->type == SDL_EVENT_GAMEPAD_ADDED
+          || event->type == SDL_EVENT_GAMEPAD_REMOVED
+          || event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+    // Gamepads are opened, closed and read on the step thread, so their events go through the queue too.
+    std::lock_guard lock(events_mutex_);
+    events_queue_.push_back(*event);
   }
 }
 
@@ -204,8 +228,50 @@ TickInput Game::compile_events() {
   {
     std::lock_guard lock(events_mutex_);
     for (const auto& event : events_queue_) {
-      // Redundant check. Left in case more event types are added in the future (e.g. joystick)
-      if (event.type == SDL_EVENT_KEY_DOWN) {
+      if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+        add_gamepad(event.gdevice.which);
+      }
+      else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        remove_gamepad(event.gdevice.which);
+      }
+      else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        // The controller's side gets the hit; an unassigned one can still confirm the menus
+        const std::optional<FieldSide> side = gamepad_side(event.gbutton.which);
+        switch (event.gbutton.button) {
+          case pad::hit:
+          case pad::hit_alt:
+            if (side == FieldSide::Right) {
+              tick.right.power_hit = true;
+              menu_input_.enter_right = true;
+            }
+            else if (side == FieldSide::Left) {
+              tick.left.power_hit = true;
+              menu_input_.enter_left = true;
+            }
+            else {
+              menu_input_.enter_left = true;
+            }
+            break;
+          case pad::pause:
+            tick.pause_toggle = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            menu_input_.up = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            menu_input_.down = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            menu_input_.left = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            menu_input_.right = true;
+            break;
+          default:
+            break;
+        }
+      }
+      else if (event.type == SDL_EVENT_KEY_DOWN) {
         if (event.key.repeat) {
           // Only the erase key repeats
           menu_input_.erase = menu_input_.erase || event.key.scancode == keys::erase;
@@ -259,21 +325,96 @@ TickInput Game::compile_events() {
     text_queue_.clear();
   }
 
-  // Forget about events and just grab a snapshot of the current keyboard state
+  // Forget about events and just grab a snapshot of the current keyboard and gamepad state
   const bool* key_state = SDL_GetKeyboardState(nullptr);
+  const PadDirections pad_left = gamepad_directions(FieldSide::Left);
+  const PadDirections pad_right = gamepad_directions(FieldSide::Right);
 
-  // Convert keys from bool to a DirX/DirY object and set the player input directions
-  tick.left.direction_x =
-    get_input_direction_x(key_state[keys::p1_left], key_state[keys::p1_right]);
-  tick.left.direction_y =
-    get_input_direction_y(key_state[keys::p1_up], key_state[keys::p1_down]);
-  tick.right.direction_x =
-    get_input_direction_x(key_state[keys::p2_left], key_state[keys::p2_right]);
-  tick.right.direction_y =
-    get_input_direction_y(key_state[keys::p2_up], key_state[keys::p2_down]);
+  // Convert keys / gamepad from bool to a DirX/DirY object and set the player input directions.
+  // Either device moves a player, so the keyboard and gamepad directions are merged.
+  tick.left.direction_x = get_input_direction_x(
+    key_state[keys::p1_left] || pad_left.left, key_state[keys::p1_right] || pad_left.right);
+  tick.left.direction_y = get_input_direction_y(
+    key_state[keys::p1_up] || pad_left.up, key_state[keys::p1_down] || pad_left.down);
+  tick.right.direction_x = get_input_direction_x(
+    key_state[keys::p2_left] || pad_right.left, key_state[keys::p2_right] || pad_right.right);
+  tick.right.direction_y = get_input_direction_y(
+    key_state[keys::p2_up] || pad_right.up, key_state[keys::p2_down] || pad_right.down);
 
   menu_input_.enter = menu_input_.enter_left || menu_input_.enter_right;
   return tick;
+}
+
+Game::PadDirections Game::gamepad_directions(const FieldSide side) const {
+  PadDirections dirs {};
+  for (const auto& gamepad : gamepads_) {
+    if (gamepad.side != side) {
+      continue;
+    }
+    SDL_Gamepad* handle = gamepad.handle.get();
+    // D-pad
+    dirs.left  = dirs.left  || SDL_GetGamepadButton(handle, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    dirs.right = dirs.right || SDL_GetGamepadButton(handle, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    dirs.up    = dirs.up    || SDL_GetGamepadButton(handle, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    dirs.down  = dirs.down  || SDL_GetGamepadButton(handle, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    // Left stick, past the deadzone
+    const int stick_x = SDL_GetGamepadAxis(handle, SDL_GAMEPAD_AXIS_LEFTX);
+    const int stick_y = SDL_GetGamepadAxis(handle, SDL_GAMEPAD_AXIS_LEFTY);
+    dirs.left  = dirs.left  || stick_x < -pad::stick_deadzone;
+    dirs.right = dirs.right || stick_x >  pad::stick_deadzone;
+    dirs.up    = dirs.up    || stick_y < -pad::stick_deadzone;
+    dirs.down  = dirs.down  || stick_y >  pad::stick_deadzone;
+  }
+  return dirs;
+}
+
+void Game::add_gamepad(const SDL_JoystickID id) {
+  // Ignore a controller that's already open (e.g. a duplicate ADDED event)
+  if (std::ranges::any_of(gamepads_, [id](const Gamepad& g) { return g.id == id; })) {
+    return;
+  }
+  SDL_Gamepad* handle = SDL_OpenGamepad(id);
+  if (handle == nullptr) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not open gamepad %u: %s",
+                static_cast<unsigned>(id), SDL_GetError());
+    return;
+  }
+  // Assign the first free side: the first controller plays left, the second right
+  const bool left_taken =
+    std::ranges::any_of(gamepads_, [](const Gamepad& g) { return g.side == FieldSide::Left; });
+  const bool right_taken =
+    std::ranges::any_of(gamepads_, [](const Gamepad& g) { return g.side == FieldSide::Right; });
+  std::optional<FieldSide> side;
+  if (!left_taken) {
+    side = FieldSide::Left;
+  }
+  else if (!right_taken) {
+    side = FieldSide::Right;
+  }
+
+  Gamepad gamepad;
+  gamepad.handle.reset(handle);
+  gamepad.id = id;
+  gamepad.side = side;
+  gamepads_.push_back(std::move(gamepad));
+
+  SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Gamepad connected (%s): %s",
+              side ? (*side == FieldSide::Left ? "left" : "right") : "unassigned",
+              SDL_GetGamepadName(handle));
+}
+
+void Game::remove_gamepad(const SDL_JoystickID id) {
+  const auto it = std::ranges::find(gamepads_, id, &Gamepad::id);
+  if (it == gamepads_.end()) {
+    return;
+  }
+  gamepads_.erase(it);  // Closes the SDL handle (the unique_ptr's deleter)
+  SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Gamepad disconnected");
+}
+
+std::optional<FieldSide> Game::gamepad_side(const SDL_JoystickID id) const {
+  const auto it = std::ranges::find(gamepads_, id, &Gamepad::id);
+  return it != gamepads_.end() ? it->side : std::nullopt;
 }
 
 void Game::apply_tick_input(const TickInput& tick) {
